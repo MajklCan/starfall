@@ -1,12 +1,13 @@
 /**
- * STARFALL entry point. Boots Phaser with the GameScene and (phase 2) wires
- * the DOM HUD. ⚠ The `ui` agent (phase 2) extends this file + index.html with
- * the full HUD/panels; keep the Phaser boot block intact.
+ * STARFALL entry point. Boots Phaser with the GameScene, then mounts the DOM
+ * UI overlay (HUD, panels, toasts, title) which reads getWorld() snapshots on
+ * its own rAF loop. Owned by the ui agent — keep the Phaser boot block intact.
  */
 
 import Phaser from 'phaser';
 import { RENDER } from './config';
 import { GameScene } from './render/game-scene';
+import { initUi } from './ui';
 
 declare const __APP_VERSION__: string;
 
@@ -31,6 +32,7 @@ const config: Phaser.Types.Core.GameConfig = {
 };
 
 new Phaser.Game(config);
+initUi();
 
 const versionEl = document.getElementById('build-info');
 if (versionEl) versionEl.textContent = `STARFALL v${__APP_VERSION__}`;

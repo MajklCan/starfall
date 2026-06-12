@@ -3,19 +3,22 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="description" content="STARFALL — crash-land on a medieval world, rebuild the human tech tree, launch your way home." />
     <title>STARFALL</title>
     <style>
-      /* ⚠ SHELL — the `ui` agent (phase 2) owns this file and replaces the HUD.
-         Keep #game-root and the script tag. */
+      /* Shell only — the full HUD/panel chrome lives in src/ui/style.css (ui agent). */
       html, body {
         margin: 0; padding: 0; height: 100%;
-        background: #0a0a12; overflow: hidden;
-        font-family: 'Courier New', monospace; color: #cfe8ef;
+        background: #06080e; overflow: hidden;
+        font-family: 'Courier New', ui-monospace, Menlo, monospace; color: #cfe8ef;
       }
       #app { position: relative; width: 100vw; height: 100vh; }
       #game-root { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; }
       #game-root canvas { image-rendering: pixelated; }
-      #build-info { position: absolute; right: 8px; bottom: 6px; font-size: 11px; opacity: 0.5; z-index: 50; }
+      #build-info {
+        position: absolute; right: 8px; bottom: 6px; font-size: 11px;
+        opacity: 0.5; z-index: 50; pointer-events: none;
+      }
     </style>
   </head>
   <body>

@@ -1,0 +1,114 @@
+/**
+ * Pause menu (Esc with nothing open): Resume / Save now / New Game (two-step
+ * confirm) / volume sliders / controls. The only panel that pauses the sim.
+ * Also the small [?] help panel. Owned by the ui agent.
+ */
+
+import { getAudio, type AudioChannel } from '@render/audio';
+import { SAVE_KEY, saveToLocalStorage } from '@sim/save-load';
+import { getWorld } from '../state';
+import { btn, controlsList, el } from './dom';
+import { panels, type PanelDef } from './panels';
+import { showToast } from './toasts';
+
+function volumeRow(channel: AudioChannel): HTMLElement {
+  const audio = getAudio();
+  const row = el('label', 'sf-vol-row');
+  row.appendChild(el('span', 'sf-vol-label', channel.toUpperCase()));
+  const input = document.createElement('input');
+  input.type = 'range';
+  input.min = '0';
+  input.max = '100';
+  input.value = `${Math.round(audio.getVolume(channel) * 100)}`;
+  const val = el('span', 'sf-vol-val', `${input.value}%`);
+  input.addEventListener('input', () => {
+    const v = Number(input.value) / 100;
+    audio.setVolume(channel, v);
+    val.textContent = `${Math.round(v * 100)}%`;
+  });
+  row.append(input, val);
+  return row;
+}
+
+export const pausePanel: PanelDef = {
+  id: 'pause',
+  title: 'Paused — ECHO Standby',
+  className: 'sf-w-pause',
+  pausesGame: true,
+  signature() {
+    return 'pause';
+  },
+  render(body) {
+    const col = el('div', 'sf-pause');
+
+    const resume = btn('RESUME', 'primary wide');
+    resume.addEventListener('click', () => panels.close());
+    col.appendChild(resume);
+
+    const save = btn('SAVE NOW', 'wide');
+    save.addEventListener('click', () => {
+      const world = getWorld();
+      if (!world) return;
+      saveToLocalStorage(world);
+      showToast('Game saved.');
+    });
+    col.appendChild(save);
+
+    // New game — inline two-step confirm.
+    const ngWrap = el('div', 'sf-pause-ng');
+    const newGame = btn('NEW GAME', 'danger wide');
+    newGame.addEventListener('click', () => {
+      ngWrap.replaceChildren();
+      ngWrap.appendChild(el('span', 'sf-pause-confirm', 'Wipe save and restart?'));
+      const yes = btn('YES', 'danger sm');
+      yes.addEventListener('click', () => {
+        try {
+          localStorage.removeItem(SAVE_KEY);
+        } catch {
+          /* private mode — ?new=1 still boots fresh */
+        }
+        location.href = '?new=1';
+      });
+      const no = btn('CANCEL', 'sm');
+      no.addEventListener('click', () => ngWrap.replaceChildren(newGame));
+      ngWrap.append(yes, no);
+    });
+    ngWrap.appendChild(newGame);
+    col.appendChild(ngWrap);
+
+    const volumes = el('div', 'sf-volumes');
+    volumes.appendChild(el('div', 'sf-col-head', 'Audio'));
+    volumes.appendChild(volumeRow('master'));
+    volumes.appendChild(volumeRow('music'));
+    volumes.appendChild(volumeRow('sfx'));
+    col.appendChild(volumes);
+
+    col.appendChild(el('div', 'sf-col-head', 'Controls'));
+    col.appendChild(controlsList());
+    body.appendChild(col);
+  },
+};
+
+export const helpPanel: PanelDef = {
+  id: 'help',
+  title: 'Field Manual',
+  signature() {
+    return 'help';
+  },
+  render(body) {
+    body.appendChild(
+      el('div', 'sf-help-loop', 'Fight → Loot → Build → Advance the tech tree → Launch')
+    );
+    body.appendChild(controlsList());
+    body.appendChild(
+      el(
+        'div',
+        'sf-help-tips',
+        'Harvest resource nodes with Q. Smash crates and chests for loot. Waystones travel ' +
+          'between maps. Keystone buildings advance your era — better shop stock, faster ' +
+          'production. Each wild map hides a boss with a guaranteed unique legendary. ' +
+          'Death is soft: ECHO reconstitutes you at the Crash Site with everything kept.'
+      )
+    );
+  },
+};
