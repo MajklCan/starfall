@@ -209,6 +209,12 @@ export interface MapData {
   tiles: Uint8Array;
   /** 1 = walkable. Mutated in place when buildings are placed. */
   walkability: Uint8Array;
+  /**
+   * Elevation step per cell (0..7, render offsets y by ISO.VPER px/step).
+   * Cliff edges (|Δ| ≥ 2 between neighbors) must be baked unwalkable by
+   * map-gen; ramps are 1-step transitions. Buildable areas stay flat.
+   */
+  elevation: Uint8Array;
   /** BASE only: 1 = building placement allowed. */
   buildable?: Uint8Array;
   decorations: Decoration[];
@@ -354,6 +360,12 @@ export function pushEvent(world: SimWorld, ev: SimEvent): void {
 
 export function pushSoundCue(world: SimWorld, kind: SoundCueKind, x = -1, y = -1): void {
   if (world.soundCues.length < 128) world.soundCues.push({ kind, x, y });
+}
+
+/** Elevation step at integer tile coords (0 outside bounds). */
+export function elevationAt(map: MapData, tx: number, ty: number): number {
+  if (tx < 0 || ty < 0 || tx >= map.width || ty >= map.height) return 0;
+  return map.elevation[ty * map.width + tx];
 }
 
 /** One-shot ECHO flavor line (deduped per save). */
