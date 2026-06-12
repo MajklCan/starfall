@@ -24,7 +24,7 @@ import {
 } from './ids';
 import { computeDerivedStats } from './inventory';
 import type { Building, ItemInstance, RocketState, SimWorld } from './types';
-import { createSimWorld, ensureMap, switchMap } from './world';
+import { circleFree, createSimWorld, ensureMap, switchMap } from './world';
 
 export const SAVE_VERSION = 1;
 export const SAVE_KEY = 'starfall.save.v1';
@@ -289,10 +289,16 @@ export function deserializeWorld(json: string): SimWorld | null {
 
     // Current map + player position (switchMap resets to spawn; override after).
     if (save.mapId !== MapId.BASE) switchMap(world, save.mapId);
-    Position.x[p.eid] = sp.x;
-    Position.y[p.eid] = sp.y;
-    PrevPosition.x[p.eid] = sp.x;
-    PrevPosition.y[p.eid] = sp.y;
+    // Generator changes can move terrain under an old save — never load the
+    // player into a wall/cliff; fall back to the map spawn point.
+    const curMap = ensureMap(world, world.mapId);
+    const safe = circleFree(curMap, sp.x, sp.y, PLAYER.COLLISION_RADIUS)
+      ? sp
+      : curMap.playerSpawn;
+    Position.x[p.eid] = safe.x;
+    Position.y[p.eid] = safe.y;
+    PrevPosition.x[p.eid] = safe.x;
+    PrevPosition.y[p.eid] = safe.y;
 
     // Fresh transient queues — don't replay boot/restore events on load.
     world.inputs = [];
