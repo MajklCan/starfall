@@ -206,15 +206,26 @@ function paintPathL(ctx: Ctx, x0: number, y0: number, x1: number, y1: number, ti
 
 // ── Elevation: plateaus, cliffs, ramps ──────────────────────────────────────
 
-/** Quantize a noise field into discrete plateau levels (0..thresholds.len). */
-function quantizeElevation(ctx: Ctx, noise: (x: number, y: number) => number, thresholds: readonly number[]): void {
+/**
+ * Quantize a noise field into discrete plateau levels. `levels` maps each
+ * threshold bucket to an elevation value — the game uses BOLD masses
+ * [0, 2] (ground / plateau): level 1 exists ONLY on carved ramps, so every
+ * elevation change is either a real 2-step wall or a deliberate stair, never
+ * an ambiguous 1-step bump.
+ */
+function quantizeElevation(
+  ctx: Ctx,
+  noise: (x: number, y: number) => number,
+  thresholds: readonly number[],
+  levels: readonly number[]
+): void {
   const { w, h } = ctx;
   for (let y = 0; y < h; y++) {
     for (let x = 0; x < w; x++) {
       const v = noise(x, y);
-      let lvl = 0;
-      for (const t of thresholds) if (v > t) lvl++;
-      ctx.elev[y * w + x] = lvl;
+      let bucket = 0;
+      for (const t of thresholds) if (v > t) bucket++;
+      ctx.elev[y * w + x] = levels[bucket];
     }
   }
 }
@@ -970,7 +981,7 @@ function ensureConnectivity(
 
 // ── BASE: Crash Site (48×48 valley meadow, river terrace, raised rim) ───────
 
-const BASE_MEADOW_LEVEL = 1;
+const BASE_MEADOW_LEVEL = 0;
 
 function genBase(ctx: Ctx): MapData {
   const { rng, w, h } = ctx;
@@ -998,19 +1009,19 @@ function genBase(ctx: Ctx): MapData {
     if (ctx.walk[bi] === 1) ctx.tiles[bi] = TileKind.DIRT;
   }
 
-  // Valley profile: meadow plateau (1), low river terrace (0) along the bank,
-  // raised rim (2) hugging the west/north/south edges. Bands always step by
-  // exactly 1 so the whole map stays gently walkable; buildable ground is
-  // restricted to the flat meadow level below.
+  // Valley profile, BOLD: the whole meadow is flat ground (0) and a raised
+  // rim (2) frames the west/north/south edges as a 28px scenic wall — one
+  // distinct level change instead of ambiguous 1-step terraces. The rim's
+  // foot is blocked by the cliff pass below; the rim top is backdrop.
   for (let y = 0; y < h; y++) {
     for (let x = 0; x < w; x++) {
       const bank = bankAt[y];
       let lvl = BASE_MEADOW_LEVEL;
-      if (x >= bank - 3) lvl = 0;
-      else if ((x <= 6 || y <= 6 || y >= h - 7) && x < bank - 7) lvl = 2;
+      if ((x <= 5 || y <= 5 || y >= h - 6) && x < bank - 7) lvl = 2;
       ctx.elev[y * w + x] = lvl;
     }
   }
+  cliffPass(ctx); // wall model: blocks the strip under the rim face
 
   // The Prométheus wreck: 6×4 footprint, center-west, hard-blocked.
   const wreck = { x: 10, y: 22 };
@@ -1330,7 +1341,7 @@ function genWoods(ctx: Ctx): MapData {
 
   // Plateaus: quantized hills + the raised heartwood plateau + boss plateau.
   const arena = arenaAnchor(ctx);
-  quantizeElevation(ctx, fractalNoise(rng, 21, 7), [0.58, 0.76]);
+  quantizeElevation(ctx, fractalNoise(rng, 21, 7), [0.66], [0, 2]);
   majoritySmooth(ctx, 2);
   removeSmallPlateaus(ctx, 28);
   const heart = { x: w / 2 - 2 + rng.int(5), y: Math.floor(h * 0.4) + rng.int(5) };
@@ -1391,7 +1402,7 @@ function genSnow(ctx: Ctx): MapData {
 
   // Ridge plateaus + an icefall ridge wall + the boss glacier shelf.
   const arena = arenaAnchor(ctx);
-  quantizeElevation(ctx, fractalNoise(rng, 20, 7), [0.54, 0.72]);
+  quantizeElevation(ctx, fractalNoise(rng, 20, 7), [0.62], [0, 2]);
   majoritySmooth(ctx, 2);
   removeSmallPlateaus(ctx, 28);
   carveRidgeBarrier(ctx, false, 2, [0.65], [0.3, 0.48]);
@@ -1439,7 +1450,7 @@ function genDesert(ctx: Ctx): MapData {
 
   // Steep dune ridges: stretched noise quantized into long elevation walls,
   // plus two deliberate canyon-wall ridge lines with passes.
-  quantizeElevation(ctx, makeNoise(rng, 30, 30), [0.66, 0.86]);
+  quantizeElevation(ctx, makeNoise(rng, 30, 30), [0.78], [0, 2]);
   majoritySmooth(ctx, 3);
   removeSmallPlateaus(ctx, 44);
   carveRidgeBarrier(ctx, true, 2, [0.55], [0.3, 0.45]);
@@ -1516,7 +1527,7 @@ function genLava(ctx: Ctx): MapData {
 
   // Basalt terraces + the drake's scorched roost plateau.
   const arena = arenaAnchor(ctx);
-  quantizeElevation(ctx, fractalNoise(rng, 19, 7), [0.55, 0.72]);
+  quantizeElevation(ctx, fractalNoise(rng, 19, 7), [0.63], [0, 2]);
   majoritySmooth(ctx, 2);
   removeSmallPlateaus(ctx, 28);
   stampSealedPlateau(ctx, arena.x, arena.y, 7.5, 2);

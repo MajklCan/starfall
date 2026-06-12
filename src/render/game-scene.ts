@@ -33,6 +33,7 @@ import { getAudio, type MusicContext } from './audio';
 import { installWindowApi } from '@debug/window-api';
 import { screenToTile, tileToScreen } from './iso';
 import { bakeAll, staticOriginY } from './voxel/manifest';
+import { terrainLiftAt } from './terrain';
 import { FxManager } from './fx';
 import { MapVisuals } from './map-visuals';
 import { EntitySync } from './entities';
@@ -354,8 +355,9 @@ export class GameScene extends Phaser.Scene {
   private snapCameraToPlayer(): void {
     const eid = this.world.player.eid;
     const s = tileToScreen(Position.x[eid], Position.y[eid]);
+    const lift = terrainLiftAt(Position.x[eid], Position.y[eid]);
     const x = this.worldContainer.x + s.x;
-    const y = this.worldContainer.y + s.y - 24;
+    const y = this.worldContainer.y + s.y - lift - 24;
     this.followTarget.setPosition(x, y);
     this.cameras.main.centerOn(x, y);
   }
@@ -417,7 +419,8 @@ export class GameScene extends Phaser.Scene {
     if (this.ghost.texture.key !== key) this.ghost.setTexture(key);
     this.ghost.setOrigin(0.5, staticOriginY(key, 0.8));
     const s = tileToScreen(tx + def.footprint.w / 2, ty + def.footprint.h / 2);
-    this.ghost.setPosition(s.x, s.y);
+    const lift = terrainLiftAt(tx + def.footprint.w / 2, ty + def.footprint.h / 2);
+    this.ghost.setPosition(s.x, s.y - lift);
     this.ghost.setDepth(s.y + 1);
     this.ghost.setAlpha(0.6);
     this.ghost.setVisible(true);

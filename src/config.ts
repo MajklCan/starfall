@@ -21,10 +21,11 @@ export const ISO = {
   /** Iso tile height in pixels. */
   TILE_H: 32,
   /**
-   * Vertical pixels per elevation step. 10 makes a 2-step cliff a 20px wall —
-   * elevation must READ; the kingdoms default (4) was invisibly subtle here.
+   * Vertical pixels per elevation step. Terrain uses two bold masses (ground
+   * 0, plateau 2; level 1 exists only on ramps), so a plateau wall is a
+   * 28px cliff — elevation must READ as distinct levels, never as noise.
    */
-  VPER: 10,
+  VPER: 14,
 } as const;
 
 export const RENDER = {

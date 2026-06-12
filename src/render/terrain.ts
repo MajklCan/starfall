@@ -221,34 +221,46 @@ function quad(
 // ── Cliff faces ──────────────────────────────────────────────────────────────
 
 /**
- * Vertical SE/SW faces from this tile's (raised) edges all the way down to
- * ground level. Lower-front tiles drawn later overpaint the hidden part, so
- * the visible height is exactly the drop to each neighbor.
+ * Vertical SE/SW faces sized PER EDGE to the actual drop toward that
+ * neighbor — same-height neighbors get no face at all (the old full-height
+ * skirts relied on overdraw and leaked between elevated tiles).
  */
-function drawFaces(g: Phaser.GameObjects.Graphics, sx: number, sy: number, e: number, st: CliffStyle): void {
-  const hPx = e * ISO.VPER;
-  // Body: right (SE, toward +x) lighter, left (SW, toward +y) darker.
-  g.fillStyle(st.right, 1);
-  quad(g, sx + HW, sy, sx + HW, sy + hPx, sx, sy + HH + hPx, sx, sy + HH);
-  g.fillStyle(st.left, 1);
-  quad(g, sx - HW, sy, sx - HW, sy + hPx, sx, sy + HH + hPx, sx, sy + HH);
-  // Earth/lip strip right under the top surface.
-  const lipH = Math.min(2, hPx);
-  g.fillStyle(st.lip, 0.9);
-  quad(g, sx + HW, sy, sx + HW, sy + lipH, sx, sy + HH + lipH, sx, sy + HH);
-  quad(g, sx - HW, sy, sx - HW, sy + lipH, sx, sy + HH + lipH, sx, sy + HH);
-  // Strata bands.
-  g.lineStyle(1, st.strata, st.strataAlpha);
-  for (let k = 4; k <= hPx - 2; k += 3) {
-    line(g, sx + HW, sy + k, sx, sy + HH + k);
-    line(g, sx - HW, sy + k + 1, sx, sy + HH + k + 1);
-  }
-  // Ember seam at the very bottom (lava map): visible exactly at cliff feet.
-  if (st.seam !== undefined) {
-    g.lineStyle(1, st.seam, 0.85);
-    line(g, sx + HW, sy + hPx - 1, sx, sy + HH + hPx - 1);
-    line(g, sx - HW, sy + hPx - 1, sx, sy + HH + hPx - 1);
-  }
+function drawFaces(
+  g: Phaser.GameObjects.Graphics,
+  sx: number,
+  sy: number,
+  dropSE: number,
+  dropSW: number,
+  st: CliffStyle
+): void {
+  const face = (
+    x0: number,
+    x1: number,
+    fill: number,
+    hPx: number,
+    strataShift: number
+  ): void => {
+    g.fillStyle(fill, 1);
+    quad(g, x0, sy, x0, sy + hPx, x1, sy + HH + hPx, x1, sy + HH);
+    // Earth lip right under the top surface.
+    g.fillStyle(st.lip, 0.9);
+    const lipH = Math.min(3, hPx);
+    quad(g, x0, sy, x0, sy + lipH, x1, sy + HH + lipH, x1, sy + HH);
+    // Strata bands.
+    g.lineStyle(1, st.strata, st.strataAlpha);
+    for (let k = 5; k <= hPx - 2; k += 4) {
+      line(g, x0, sy + k + strataShift, x1, sy + HH + k + strataShift);
+    }
+    // Dark grounding band + optional ember seam at the very bottom.
+    g.lineStyle(1, shade(fill, 0.6), 0.9);
+    line(g, x0, sy + hPx - 1, x1, sy + HH + hPx - 1);
+    if (st.seam !== undefined) {
+      g.lineStyle(1, st.seam, 0.85);
+      line(g, x0, sy + hPx - 2, x1, sy + HH + hPx - 2);
+    }
+  };
+  if (dropSE > 0) face(sx + HW, sx, st.right, dropSE * ISO.VPER, 0);
+  if (dropSW > 0) face(sx - HW, sx, st.left, dropSW * ISO.VPER, 1);
 }
 
 // ── Top-surface detail per TileKind ──────────────────────────────────────────
@@ -509,8 +521,13 @@ export function buildTerrain(
       const sy = c.y + offY - e * ISO.VPER; // raised diamond center
       const h = hash2(tx, ty);
 
-      // 1. Cliff faces (full height; fronts overdraw what's hidden).
-      if (e > 0) drawFaces(g, sx, sy, e, cliff);
+      // 1. Cliff faces — per-edge, sized to the actual drop. Liquids sit at
+      // their own level; land above them gets a bank face automatically.
+      if (e > 0) {
+        const dropSE = e - Math.max(0, elevAt(tx + 1, ty));
+        const dropSW = e - Math.max(0, elevAt(tx, ty + 1));
+        if (dropSE > 0 || dropSW > 0) drawFaces(g, sx, sy, dropSE, dropSW, cliff);
+      }
 
       // 2. Top diamond: variant + 2-scale micro-variation (kills banding).
       const variants = TILE_VARIANTS[kind] ?? TILE_VARIANTS[TileKind.GRASS];
@@ -590,22 +607,60 @@ export function buildTerrain(
         }
       }
 
-      // 7. Cliff readability: dark rim on top edges above a drop, soft AO band
-      // at the foot of a rise.
+      // 7. Cliff readability. Front (SE/SW) drop edges: bold dark rim + a
+      // bright catch-light inside. Back (NW/NE) drop edges get a strong dark
+      // outline too — no vertical face is visible from behind, so without it
+      // those cliffs read far weaker (codex review finding).
       const eE = elevAt(tx + 1, ty);
       const eS = elevAt(tx, ty + 1);
-      if (e > eE || e > eS) {
-        g.lineStyle(1, shade(top, 0.55), 0.9);
-        if (e > eE) line(g, sx + HW, sy, sx, sy + HH);
-        if (e > eS) line(g, sx - HW, sy, sx, sy + HH);
-        g.lineStyle(1, shade(top, 1.22), 0.4); // faint catch-light just inside
-        if (e > eE) line(g, sx + HW - 1.5, sy, sx, sy + HH - 1);
-        if (e > eS) line(g, sx - HW + 1.5, sy, sx, sy + HH - 1);
-      }
       const eW = elevAt(tx - 1, ty);
       const eN = elevAt(tx, ty - 1);
+      if (e > eE || e > eS) {
+        g.lineStyle(2, shade(top, 0.45), 0.95);
+        if (e > eE) line(g, sx + HW, sy, sx, sy + HH);
+        if (e > eS) line(g, sx - HW, sy, sx, sy + HH);
+        g.lineStyle(1, shade(top, 1.3), 0.55); // catch-light just inside
+        if (e > eE) line(g, sx + HW - 2, sy, sx, sy + HH - 1.5);
+        if (e > eS) line(g, sx - HW + 2, sy, sx, sy + HH - 1.5);
+      }
+      if (e > eW || e > eN) {
+        g.lineStyle(1.5, shade(top, 0.42), 0.9);
+        if (e > eW) line(g, sx - HW, sy, sx, sy - HH);
+        if (e > eN) line(g, sx, sy - HH, sx + HW, sy);
+      }
       if (eW > e) aoBand(g, sx, sy, -HW, 0, 0, -HH, 1, 0.5, eW - e);
       if (eN > e) aoBand(g, sx, sy, 0, -HH, HW, 0, -1, 0.5, eN - e);
+
+      // 8. Ramp tiles (walkable, next to a walkable ±1-level neighbor) get
+      // cut-step lines parallel to the slope edge so passages read as STAIRS,
+      // not as oddly-colored path tiles.
+      if (!isLiquid(kind) && map.walkability[idx] === 1) {
+        for (const ed of EDGES) {
+          const nx = tx + ed.dx;
+          const ny = ty + ed.dy;
+          if (nx < 0 || ny < 0 || nx >= w || ny >= hgt) continue;
+          if (map.walkability[ny * w + nx] !== 1) continue;
+          if (Math.abs(elevAt(nx, ny) - e) !== 1) continue;
+          for (const inset of [2.5, 5.5]) {
+            g.lineStyle(1, shade(top, 0.62), 0.7);
+            line(
+              g,
+              sx + ed.ax + ed.inx * inset,
+              sy + ed.ay + ed.iny * inset,
+              sx + ed.bx + ed.inx * inset,
+              sy + ed.by + ed.iny * inset
+            );
+            g.lineStyle(1, shade(top, 1.2), 0.5);
+            line(
+              g,
+              sx + ed.ax + ed.inx * (inset + 1.2),
+              sy + ed.ay + ed.iny * (inset + 1.2),
+              sx + ed.bx + ed.inx * (inset + 1.2),
+              sy + ed.by + ed.iny * (inset + 1.2)
+            );
+          }
+        }
+      }
     }
   }
 

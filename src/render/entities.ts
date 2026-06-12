@@ -24,7 +24,7 @@ import { tileToScreen } from './iso';
 import { FACINGS_8 } from './voxel/model-types';
 import { enemyEntry, playerEntry } from './voxel/manifest';
 import { ensureFxTextures, FX_COIN_KEY, FX_GLOW_KEY } from './fx';
-import { terrainLiftSmooth } from './terrain';
+import { terrainLiftAt, terrainLiftSmooth } from './terrain';
 
 export interface PlayerAnimState {
   moving: boolean;
@@ -226,7 +226,9 @@ export class EntitySync {
         this.ground.set(g.uid, entry);
       }
       const s = tileToScreen(g.x, g.y);
-      const lift = terrainLiftSmooth(g.x, g.y);
+      // Snapped lift: dropped loot sits ON its tile's level — the smooth
+      // sampler made items float halfway between levels near cliff edges.
+      const lift = terrainLiftAt(g.x, g.y);
       entry.sprite.setPosition(s.x, s.y - lift);
       entry.sprite.setDepth(s.y);
       if (entry.glow) {
