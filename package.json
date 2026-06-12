@@ -1,0 +1,25 @@
+{
+  "name": "starfall",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "description": "STARFALL — a WASD action-RPG. A starship engineer crash-lands on a medieval alternate Earth and must rebuild the human tech tree, from steam engine to rocket. Phaser 4 + Vite + TypeScript + bitECS, voxel-baked sprites, procedural WebAudio.",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc -b && vite build",
+    "preview": "vite preview",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "typecheck": "tsc -b --noEmit"
+  },
+  "dependencies": {
+    "bitecs": "0.3.40",
+    "phaser": "beta"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "typescript": "^5.6.3",
+    "vite": "^6.0.0",
+    "vitest": "^2.1.5"
+  }
+}

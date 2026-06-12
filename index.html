@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>STARFALL</title>
+    <style>
+      /* ⚠ SHELL — the `ui` agent (phase 2) owns this file and replaces the HUD.
+         Keep #game-root and the script tag. */
+      html, body {
+        margin: 0; padding: 0; height: 100%;
+        background: #0a0a12; overflow: hidden;
+        font-family: 'Courier New', monospace; color: #cfe8ef;
+      }
+      #app { position: relative; width: 100vw; height: 100vh; }
+      #game-root { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; }
+      #game-root canvas { image-rendering: pixelated; }
+      #build-info { position: absolute; right: 8px; bottom: 6px; font-size: 11px; opacity: 0.5; z-index: 50; }
+    </style>
+  </head>
+  <body>
+    <div id="app">
+      <div id="game-root"></div>
+      <div id="build-info"></div>
+    </div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

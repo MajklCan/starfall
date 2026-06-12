@@ -1,0 +1,434 @@
+/**
+ * SimWorld lifecycle + the fixed-tick step(). Pure sim: no Phaser, no DOM, no
+ * Math.random/Date — all randomness through world.rng (determinism contract
+ * inherited from the kingdoms engine).
+ *
+ * Tick order:
+ *   PrevPosition copy → drain inputs → player cooldowns/regen/respawn →
+ *   enemySystem → projectileSystem → deathSystem → pickupSystem →
+ *   spawnerSystem → nodeRespawnSystem → productionSystem → tick++
+ */
+
+import { addComponent, addEntity, createWorld } from 'bitecs';
+import { PLAYER, SIM, secondsToTicks } from '../config';
+import {
+  Facing,
+  Health,
+  HurtFlash,
+  PlayerTag,
+  Position,
+  PrevPosition,
+  dirFromVector,
+  positionQuery,
+} from './components';
+import { MapId, RESOURCE_COUNT, ResourceId, type MapIdValue, EraId } from './ids';
+import { Rng } from './rng';
+import {
+  pushEcho,
+  pushEvent,
+  pushSoundCue,
+  type MapData,
+  type SimInput,
+  type SimWorld,
+} from './types';
+import { applySlash, applyShoot, deathSystem, projectileSystem } from './combat';
+import { despawnMapEntities, enemySystem, spawnerSystem } from './enemies';
+import {
+  addToInventory,
+  applyBuyItem,
+  applyBuyPotion,
+  applyDropItem,
+  applyEquip,
+  applySellItem,
+  applyUnequip,
+  applyUsePotion,
+  computeDerivedStats,
+  grantStartingKit,
+} from './inventory';
+import {
+  applyBuild,
+  applyBuildRocketStage,
+  applyLaunchRocket,
+  productionSystem,
+} from './buildings';
+import { generateMap } from './map-gen';
+import { ITEM_TABLE } from './defs/item-defs';
+
+// ── Creation ────────────────────────────────────────────────────────────────
+
+export function createSimWorld(seed: number): SimWorld {
+  const ecs = createWorld();
+  const world: SimWorld = {
+    ecs,
+    tick: 0,
+    paused: true,
+    victory: false,
+    seed,
+    rng: new Rng(seed),
+    mapId: MapId.BASE,
+    maps: {},
+    inputs: [],
+    events: [],
+    soundCues: [],
+    bank: new Array(RESOURCE_COUNT).fill(0),
+    era: EraId.MEDIEVAL,
+    buildings: [],
+    groundItems: [],
+    player: {
+      eid: -1,
+      level: 1,
+      xp: 0,
+      potions: 1,
+      greaterPotions: 0,
+      equipment: new Array(7).fill(null),
+      inventory: new Array(PLAYER.INVENTORY_SIZE).fill(null),
+      slashCd: 0,
+      shootCd: 0,
+      potionCd: 0,
+      aimX: 0,
+      aimY: 0,
+      respawnTicks: 0,
+      kills: 0,
+      deaths: 0,
+    },
+    rocket: { stage: 0, launched: false },
+    bossesKilled: [false, false, false, false, false],
+    bossEid: -1,
+    nextUid: 1,
+    echoSeen: {},
+    // placeholder; replaced right after the player entity exists
+    stats: null as unknown as SimWorld['stats'],
+  };
+
+  const map = ensureMap(world, MapId.BASE);
+
+  const eid = addEntity(ecs);
+  addComponent(ecs, Position, eid);
+  addComponent(ecs, PrevPosition, eid);
+  addComponent(ecs, Facing, eid);
+  addComponent(ecs, Health, eid);
+  addComponent(ecs, PlayerTag, eid);
+  addComponent(ecs, HurtFlash, eid);
+  Position.x[eid] = map.playerSpawn.x;
+  Position.y[eid] = map.playerSpawn.y;
+  PrevPosition.x[eid] = map.playerSpawn.x;
+  PrevPosition.y[eid] = map.playerSpawn.y;
+  Facing.dir[eid] = 1;
+  world.player.eid = eid;
+
+  grantStartingKit(world);
+  world.stats = computeDerivedStats(world);
+  Health.max[eid] = world.stats.maxHp;
+  Health.hp[eid] = world.stats.maxHp;
+
+  pushEcho(
+    world,
+    'wake',
+    'ECHO: Reactor cold. Hull integrity 12%. Local era... medieval. Kael — we have a long way home.'
+  );
+  return world;
+}
+
+/** Lazily generate + cache a map. Deterministic from world.seed + mapId. */
+export function ensureMap(world: SimWorld, mapId: MapIdValue): MapData {
+  let map = world.maps[mapId];
+  if (!map) {
+    map = generateMap(mapId, world.seed);
+    world.maps[mapId] = map;
+  }
+  return map;
+}
+
+export function currentMap(world: SimWorld): MapData {
+  return ensureMap(world, world.mapId);
+}
+
+// ── Walkability / movement helpers (shared with enemies.ts) ────────────────
+
+export function isWalkableTile(map: MapData, tx: number, ty: number): boolean {
+  if (tx < 0 || ty < 0 || tx >= map.width || ty >= map.height) return false;
+  return map.walkability[ty * map.width + tx] === 1;
+}
+
+/** True if a circle at (x,y) with radius r overlaps only walkable tiles. */
+export function circleFree(map: MapData, x: number, y: number, r: number): boolean {
+  const minTx = Math.floor(x - r);
+  const maxTx = Math.floor(x + r);
+  const minTy = Math.floor(y - r);
+  const maxTy = Math.floor(y + r);
+  for (let ty = minTy; ty <= maxTy; ty++) {
+    for (let tx = minTx; tx <= maxTx; tx++) {
+      if (isWalkableTile(map, tx, ty)) continue;
+      // circle vs tile AABB
+      const cx = Math.max(tx, Math.min(x, tx + 1));
+      const cy = Math.max(ty, Math.min(y, ty + 1));
+      const dx = x - cx;
+      const dy = y - cy;
+      if (dx * dx + dy * dy < r * r) return false;
+    }
+  }
+  return true;
+}
+
+/** Axis-separated slide movement. Returns the new position. */
+export function moveCircle(
+  map: MapData,
+  x: number,
+  y: number,
+  dx: number,
+  dy: number,
+  r: number
+): { x: number; y: number } {
+  let nx = x;
+  let ny = y;
+  const tryX = Math.max(r, Math.min(map.width - r, x + dx));
+  if (circleFree(map, tryX, ny, r)) nx = tryX;
+  const tryY = Math.max(r, Math.min(map.height - r, y + dy));
+  if (circleFree(map, nx, tryY, r)) ny = tryY;
+  return { x: nx, y: ny };
+}
+
+export function distSq(ax: number, ay: number, bx: number, by: number): number {
+  const dx = ax - bx;
+  const dy = ay - by;
+  return dx * dx + dy * dy;
+}
+
+// ── Step ────────────────────────────────────────────────────────────────────
+
+export function step(world: SimWorld): void {
+  if (world.paused || world.victory) return;
+
+  // 1. PrevPosition copy (render interpolation baseline).
+  for (const eid of positionQuery(world.ecs)) {
+    PrevPosition.x[eid] = Position.x[eid];
+    PrevPosition.y[eid] = Position.y[eid];
+  }
+
+  // 2. Inputs.
+  let moveX = 0;
+  let moveY = 0;
+  const inputs = world.inputs;
+  world.inputs = [];
+  for (const input of inputs) {
+    if (input.kind === 'move') {
+      moveX = input.dx;
+      moveY = input.dy;
+    } else {
+      applyInput(world, input);
+    }
+  }
+
+  // 3. Player cooldowns, movement, regen, respawn.
+  playerSystem(world, moveX, moveY);
+
+  // 4..6. Enemies, projectiles, deaths/loot.
+  enemySystem(world);
+  projectileSystem(world);
+  deathSystem(world);
+
+  // 7. Ground pickups.
+  pickupSystem(world);
+
+  // 8..10. Spawners, node respawn, base production.
+  spawnerSystem(world);
+  nodeRespawnSystem(world);
+  productionSystem(world);
+
+  world.tick += 1;
+}
+
+function applyInput(world: SimWorld, input: SimInput): void {
+  const p = world.player;
+  const dead = p.respawnTicks > 0;
+  switch (input.kind) {
+    case 'aim': {
+      p.aimX = input.tx;
+      p.aimY = input.ty;
+      break;
+    }
+    case 'slash':
+      if (!dead) applySlash(world, input.tx, input.ty);
+      break;
+    case 'shoot':
+      if (!dead) applyShoot(world, input.tx, input.ty);
+      break;
+    case 'usePotion':
+      if (!dead) applyUsePotion(world);
+      break;
+    case 'travel':
+      if (!dead) applyTravel(world, input.mapId);
+      break;
+    case 'build':
+      applyBuild(world, input.defId, input.x, input.y);
+      break;
+    case 'buyItem':
+      applyBuyItem(world, input.defId);
+      break;
+    case 'sellItem':
+      applySellItem(world, input.invIdx);
+      break;
+    case 'buyPotion':
+      applyBuyPotion(world, input.greater);
+      break;
+    case 'equip':
+      applyEquip(world, input.invIdx);
+      break;
+    case 'unequip':
+      applyUnequip(world, input.slot);
+      break;
+    case 'dropItem':
+      applyDropItem(world, input.invIdx);
+      break;
+    case 'buildRocketStage':
+      applyBuildRocketStage(world);
+      break;
+    case 'launchRocket':
+      applyLaunchRocket(world);
+      break;
+    case 'cheatGrant':
+      world.bank[input.resource] += input.amount;
+      break;
+    case 'move':
+      break; // handled in step()
+  }
+}
+
+function playerSystem(world: SimWorld, moveX: number, moveY: number): void {
+  const p = world.player;
+  const eid = p.eid;
+
+  if (p.slashCd > 0) p.slashCd--;
+  if (p.shootCd > 0) p.shootCd--;
+  if (p.potionCd > 0) p.potionCd--;
+  if (HurtFlash.ticks[eid] > 0) HurtFlash.ticks[eid]--;
+
+  // Dead: count down, then respawn at base.
+  if (p.respawnTicks > 0) {
+    p.respawnTicks--;
+    if (p.respawnTicks === 0) respawnPlayer(world);
+    return;
+  }
+
+  // Movement (input is a tile-space vector, len ≤ 1).
+  if (moveX !== 0 || moveY !== 0) {
+    const len = Math.hypot(moveX, moveY);
+    const nx = moveX / len;
+    const ny = moveY / len;
+    const dist = world.stats.moveSpeed / SIM.TICK_HZ;
+    const map = currentMap(world);
+    const moved = moveCircle(
+      map,
+      Position.x[eid],
+      Position.y[eid],
+      nx * dist,
+      ny * dist,
+      PLAYER.COLLISION_RADIUS
+    );
+    Position.x[eid] = moved.x;
+    Position.y[eid] = moved.y;
+    Facing.dir[eid] = dirFromVector(nx, ny);
+  }
+
+  // Regen (boosted at the Crash Site).
+  const regenMult = world.mapId === MapId.BASE ? PLAYER.BASE_REGEN_MULT : 1;
+  const hp = Health.hp[eid];
+  const max = world.stats.maxHp;
+  Health.max[eid] = max;
+  if (hp < max) {
+    Health.hp[eid] = Math.min(max, hp + (world.stats.hpRegen * regenMult) / SIM.TICK_HZ);
+  }
+  if (hp < max * 0.25) {
+    pushEcho(world, 'low_hp', 'ECHO: Vitals critical, Kael. Fall back — I did not pull you from a crater to lose you to a wolf.');
+  }
+}
+
+function respawnPlayer(world: SimWorld): void {
+  const p = world.player;
+  if (world.mapId !== MapId.BASE) switchMap(world, MapId.BASE);
+  const map = currentMap(world);
+  Position.x[p.eid] = map.playerSpawn.x;
+  Position.y[p.eid] = map.playerSpawn.y;
+  PrevPosition.x[p.eid] = map.playerSpawn.x;
+  PrevPosition.y[p.eid] = map.playerSpawn.y;
+  Health.hp[p.eid] = world.stats.maxHp;
+  pushEvent(world, { kind: 'respawned' });
+  pushSoundCue(world, 'respawn');
+  pushEcho(world, 'first_death', 'ECHO: Nanomed reconstitution complete. Dying is... inefficient. Avoid it.');
+}
+
+function applyTravel(world: SimWorld, mapId: MapIdValue): void {
+  if (mapId === world.mapId) return;
+  switchMap(world, mapId);
+  pushSoundCue(world, 'travel');
+}
+
+/** Despawn current map entities, switch, place player at the target spawn. */
+export function switchMap(world: SimWorld, mapId: MapIdValue): void {
+  despawnMapEntities(world);
+  world.groundItems = [];
+  world.bossEid = -1;
+  world.mapId = mapId;
+  const map = ensureMap(world, mapId);
+  const p = world.player;
+  Position.x[p.eid] = map.playerSpawn.x;
+  Position.y[p.eid] = map.playerSpawn.y;
+  PrevPosition.x[p.eid] = map.playerSpawn.x;
+  PrevPosition.y[p.eid] = map.playerSpawn.y;
+  pushEvent(world, { kind: 'mapChanged', mapId });
+}
+
+// ── Pickups ─────────────────────────────────────────────────────────────────
+
+function pickupSystem(world: SimWorld): void {
+  const p = world.player;
+  if (p.respawnTicks > 0) return;
+  const px = Position.x[p.eid];
+  const py = Position.y[p.eid];
+  const magnetSq = PLAYER.PICKUP_MAGNET_RADIUS * PLAYER.PICKUP_MAGNET_RADIUS;
+  const kept: typeof world.groundItems = [];
+  for (const g of world.groundItems) {
+    g.ttlTicks--;
+    if (g.ttlTicks <= 0) continue;
+    const dSq = distSq(g.x, g.y, px, py);
+    if (dSq < magnetSq) {
+      // magnet pull
+      const d = Math.sqrt(dSq) || 0.001;
+      const pull = 6 / SIM.TICK_HZ;
+      g.x += ((px - g.x) / d) * pull;
+      g.y += ((py - g.y) / d) * pull;
+    }
+    if (distSq(g.x, g.y, px, py) < 0.16) {
+      if (g.gold > 0) {
+        world.bank[ResourceId.GOLD] += g.gold;
+        pushEvent(world, { kind: 'pickup', gold: g.gold });
+        pushSoundCue(world, 'pickup_gold', g.x, g.y);
+        continue;
+      }
+      if (g.item && addToInventory(world, g.item)) {
+        const name = ITEM_TABLE[g.item.defId]?.name ?? 'item';
+        pushEvent(world, { kind: 'pickup', gold: 0, itemName: name, rarity: g.item.rarity });
+        pushSoundCue(world, 'pickup_item', g.x, g.y);
+        continue;
+      }
+      // inventory full — leave it on the ground
+      g.ttlTicks = Math.max(g.ttlTicks, secondsToTicks(10));
+      kept.push(g);
+      continue;
+    }
+    kept.push(g);
+  }
+  world.groundItems = kept;
+}
+
+// ── Node respawn ────────────────────────────────────────────────────────────
+
+function nodeRespawnSystem(world: SimWorld): void {
+  const map = currentMap(world);
+  for (const node of map.nodes) {
+    if (node.respawnTicks > 0) {
+      node.respawnTicks--;
+      if (node.respawnTicks === 0) node.hp = node.maxHp;
+    }
+  }
+}
