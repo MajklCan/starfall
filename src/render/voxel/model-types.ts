@@ -28,6 +28,8 @@ export const ENTITY_ANIMS = {
 export interface EntityModelEntry {
   /** e.g. 'vx-wolf'. Pose key = `${keyPrefix}-${facing}-${anim}-${frame}`. */
   keyPrefix: string;
+  /** EnemyKindIdValue for enemy rigs; omitted for the player. */
+  enemyKind?: number;
   /** anim name -> frame count (use ENTITY_ANIMS for enemies). */
   anims: Record<string, number>;
   /** Voxel pixel width at bake (regular ≈ 4, bosses ≈ 5–6). */

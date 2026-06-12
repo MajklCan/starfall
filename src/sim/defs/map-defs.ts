@@ -4,8 +4,35 @@
  * Index == MapIdValue.
  */
 
-import { EnemyKindId, MapId } from '../ids';
+import { DecorKind, EnemyKindId, MapId } from '../ids';
 import type { MapDef } from '../types';
+
+/**
+ * DecorKind ids that block walkability at their tile (solid props: trees, big
+ * rocks, pillars, spikes, ruin walls, vents, hull debris). map-gen zeroes
+ * walkability under these; render/QA reuse this set for collision-aware
+ * placement and debug overlays. Small scatter (flowers, bones, snowdrifts,
+ * crates/chests…) stays walkable.
+ */
+export const DECOR_BLOCKS: Set<number> = new Set([
+  DecorKind.OAK,
+  DecorKind.BIRCH,
+  DecorKind.ROCK_LARGE,
+  DecorKind.SHIP_DEBRIS_A,
+  DecorKind.SHIP_DEBRIS_B,
+  DecorKind.SHIP_DEBRIS_C,
+  DecorKind.PINE_SNOWY,
+  DecorKind.ICE_SPIKE,
+  DecorKind.CACTUS,
+  DecorKind.CACTUS_TALL,
+  DecorKind.PALM,
+  DecorKind.RUIN_PILLAR,
+  DecorKind.RUIN_WALL,
+  DecorKind.LAVA_ROCK,
+  DecorKind.VOLCANIC_VENT,
+  DecorKind.CHARRED_TREE,
+  DecorKind.DEAD_TREE,
+]);
 
 export const MAP_TABLE: MapDef[] = [
   {
