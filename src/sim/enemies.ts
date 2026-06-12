@@ -243,15 +243,47 @@ function moveToward(
 ): void {
   const x = Position.x[eid];
   const y = Position.y[eid];
-  const dx = tx - x;
-  const dy = ty - y;
-  const d = Math.hypot(dx, dy);
+  const odx = tx - x;
+  const ody = ty - y;
+  const d = Math.hypot(odx, ody);
   if (d < 0.0001) return;
+  const ndx = odx / d;
+  const ndy = ody / d;
   const step = Math.min(speedTilesPerSec / SIM.TICK_HZ, d);
-  const moved = moveCircle(map, x, y, (dx / d) * step, (dy / d) * step, radius);
+
+  // Wall-steering: while detouring, swing the heading toward the chosen
+  // perpendicular so enemies slide around cliffs/water instead of grinding
+  // into them face-first.
+  let dx = ndx;
+  let dy = ndy;
+  if (EnemyC.detourTicks[eid] > 0) {
+    EnemyC.detourTicks[eid] -= 1;
+    const s = EnemyC.detourSign[eid] >= 0 ? 1 : -1;
+    const mix = 0.8;
+    dx = ndx * (1 - mix) + -ndy * s * mix;
+    dy = ndy * (1 - mix) + ndx * s * mix;
+    const n = Math.hypot(dx, dy) || 1;
+    dx /= n;
+    dy /= n;
+  }
+
+  const moved = moveCircle(map, x, y, dx * step, dy * step, radius);
   Position.x[eid] = moved.x;
   Position.y[eid] = moved.y;
-  Facing.dir[eid] = dirFromVector(dx, dy);
+  Facing.dir[eid] = dirFromVector(odx, ody);
+
+  // Barely moved → blocked. Pick the detour side whose flank is open ~1.2
+  // tiles out (deterministic tie-break — no rng available here, none needed).
+  const progress = Math.hypot(moved.x - x, moved.y - y);
+  if (progress < step * 0.35 && EnemyC.detourTicks[eid] === 0) {
+    const leftFree = circleFree(map, x - ndy * 1.2, y + ndx * 1.2, radius);
+    const rightFree = circleFree(map, x + ndy * 1.2, y - ndx * 1.2, radius);
+    let sign: number;
+    if (leftFree !== rightFree) sign = leftFree ? 1 : -1;
+    else sign = (eid + Math.floor(x * 3) + Math.floor(y * 3)) % 2 === 0 ? 1 : -1;
+    EnemyC.detourSign[eid] = sign;
+    EnemyC.detourTicks[eid] = 12;
+  }
 }
 
 /** Pick a fresh rng wander target near the anchor; returns the WANDER state. */
@@ -388,6 +420,8 @@ export function spawnEnemy(
   EnemyC.special2Cd[eid] = SPECIAL2_COOLDOWN_TICKS;
   EnemyC.enraged[eid] = 0;
   EnemyC.spawnerIdx[eid] = spawnerIdx;
+  EnemyC.detourSign[eid] = 0;
+  EnemyC.detourTicks[eid] = 0;
 
   if (def?.boss) addComponent(ecs, BossTag, eid);
   return eid;

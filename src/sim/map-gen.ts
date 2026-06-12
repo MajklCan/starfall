@@ -317,16 +317,15 @@ function cliffPass(ctx: Ctx): CliffPair[] {
     }
   }
 
+  // 4-neighborhood only: circle collision already makes the corner between
+  // two diagonal walls physically impassable, so blocking diagonals would
+  // only create blocked tiles with NO visible wall on them — invisible
+  // blockers, exactly what we are stamping out.
   const pairs: CliffPair[] = [];
   for (let y = 2; y < h - 2; y++) {
     for (let x = 2; x < w - 2; x++) {
       const i = y * w + x;
-      const neighbors = [
-        x < w - 3 ? i + 1 : -1,
-        y < h - 3 ? i + w : -1,
-        x < w - 3 && y < h - 3 ? i + w + 1 : -1,
-        x > 2 && y < h - 3 ? i + w - 1 : -1,
-      ];
+      const neighbors = [x < w - 3 ? i + 1 : -1, y < h - 3 ? i + w : -1];
       for (const n of neighbors) {
         if (n < 0) continue;
         const d = ctx.elev[i] - ctx.elev[n];
@@ -338,6 +337,53 @@ function cliffPass(ctx: Ctx): CliffPair[] {
     }
   }
   return pairs;
+}
+
+/**
+ * Dissolve elevation speckles: any connected same-level region smaller than
+ * minSize merges into its dominant neighboring level. Without this, noise
+ * quantization leaves staircase chaos (dozens of tiny terraces) instead of
+ * broad readable plateaus — the desert was the worst offender.
+ */
+function removeSmallPlateaus(ctx: Ctx, minSize: number): void {
+  const { w, h, elev } = ctx;
+  const seen = new Uint8Array(w * h);
+  for (let start = 0; start < elev.length; start++) {
+    if (seen[start]) continue;
+    const lvl = elev[start];
+    const stack = [start];
+    const region: number[] = [];
+    seen[start] = 1;
+    const counts = new Map<number, number>();
+    while (stack.length > 0) {
+      const i = stack.pop() as number;
+      region.push(i);
+      const x = i % w;
+      const y = (i / w) | 0;
+      for (const [nx, ny] of [[x - 1, y], [x + 1, y], [x, y - 1], [x, y + 1]] as const) {
+        if (nx < 0 || ny < 0 || nx >= w || ny >= h) continue;
+        const n = ny * w + nx;
+        if (elev[n] === lvl) {
+          if (!seen[n]) {
+            seen[n] = 1;
+            stack.push(n);
+          }
+        } else {
+          counts.set(elev[n], (counts.get(elev[n]) ?? 0) + 1);
+        }
+      }
+    }
+    if (region.length >= minSize || counts.size === 0) continue;
+    let best = lvl;
+    let bestC = -1;
+    for (const [l, c] of counts) {
+      if (c > bestC) {
+        bestC = c;
+        best = l;
+      }
+    }
+    for (const i of region) elev[i] = best;
+  }
 }
 
 /**
@@ -1022,19 +1068,29 @@ function genBase(ctx: Ctx): MapData {
   const stern = { x: wreck.x + 6, y: wreck.y + 3 };
   const dir = { x: 0.82, y: 0.57 };
   const TRAIL_LEN = 17;
-  for (let t = 0; t < TRAIL_LEN; t++) {
-    const cx = stern.x + dir.x * t;
-    const cy = stern.y + dir.y * t;
-    const halfW = t < 4 ? 2 : 1;
-    for (let oy = -halfW; oy <= halfW; oy++) {
-      for (let ox = -halfW; ox <= halfW; ox++) {
-        const x = Math.round(cx + ox);
-        const y = Math.round(cy + oy);
-        if (x < 2 || y < 2 || x >= w - 2 || y >= h - 2) continue;
+  // Solid scorched SPINE with dirt shoulders, tapering away from the hull —
+  // one coherent furrow, not a checkerboard.
+  {
+    const x0 = Math.max(2, Math.floor(stern.x - 3));
+    const y0 = Math.max(2, Math.floor(stern.y - 3));
+    const x1 = Math.min(w - 3, Math.ceil(stern.x + dir.x * TRAIL_LEN + 3));
+    const y1 = Math.min(h - 3, Math.ceil(stern.y + dir.y * TRAIL_LEN + 3));
+    for (let y = y0; y <= y1; y++) {
+      for (let x = x0; x <= x1; x++) {
         const i = y * w + x;
         if (ctx.noCarve[i] || ctx.walk[i] !== 1) continue;
-        if (rng.next() < 0.85 - t * 0.03) {
-          ctx.tiles[i] = (x + y + t) % 3 === 0 ? TileKind.SCORCHED : TileKind.DIRT;
+        const rx = x + 0.5 - stern.x;
+        const ry = y + 0.5 - stern.y;
+        const along = rx * dir.x + ry * dir.y;
+        if (along < -1 || along > TRAIL_LEN) continue;
+        const perp = Math.abs(-rx * dir.y + ry * dir.x);
+        const fade = 1 - Math.max(0, along) / TRAIL_LEN; // 1 at hull → 0 at tail
+        if (perp < 0.8 + fade * 0.7) {
+          ctx.tiles[i] = TileKind.SCORCHED;
+        } else if (perp < 1.8 + fade * 0.9 && rng.next() < 0.85) {
+          ctx.tiles[i] = TileKind.DIRT;
+        } else if (perp < 2.8 && rng.next() < 0.3 * fade) {
+          ctx.tiles[i] = TileKind.DIRT;
         }
       }
     }
@@ -1066,22 +1122,26 @@ function genBase(ctx: Ctx): MapData {
   for (const [t, side] of [[5, -2], [11, 2]] as const) {
     const x = Math.round(stern.x + dir.x * t - dir.y * side);
     const y = Math.round(stern.y + dir.y * t + dir.x * side);
-    placeAt(DecorKind.CRATER, x, y);
+    if (placeAt(DecorKind.CRATER, x, y)) {
+      // Craters sit IN burnt ground — on grass the rim model reads as a
+      // floating ring.
+      ctx.tiles[y * w + x] = TileKind.SCORCHED;
+    }
   }
 
-  // 2. Kael's camp — one composed cluster NE of the wreck (outside its clear
-  //    radius): fire ring, supply crates, a fence windbreak, the banner.
+  // 2. Kael's camp — one TIGHT cluster NE of the wreck (outside its clear
+  //    radius): fire with crates beside it, a contiguous fence row as the
+  //    north windbreak, the expedition banner at the row's end.
   const camp = { x: 21, y: 19 };
   placeAt(DecorKind.CAMPFIRE, camp.x, camp.y);
-  placeAt(DecorKind.CRATE, camp.x + 2, camp.y);
-  placeAt(DecorKind.CRATE, camp.x + 1, camp.y - 1);
-  placeAt(DecorKind.FENCE, camp.x - 2, camp.y - 1);
-  placeAt(DecorKind.FENCE, camp.x - 2, camp.y);
+  placeAt(DecorKind.CRATE, camp.x + 1, camp.y);
+  placeAt(DecorKind.CRATE, camp.x + 1, camp.y + 1);
   placeAt(DecorKind.FENCE, camp.x - 1, camp.y - 2);
-  placeAt(DecorKind.BANNER, camp.x + 3, camp.y - 2);
-
-  // 3. Waystone marker — a single banner beside the travel point.
-  placeAt(DecorKind.BANNER, Math.floor(waystone.x) + 2, Math.floor(waystone.y) - 2);
+  placeAt(DecorKind.FENCE, camp.x, camp.y - 2);
+  placeAt(DecorKind.FENCE, camp.x + 1, camp.y - 2);
+  placeAt(DecorKind.BANNER, camp.x - 1, camp.y);
+  // (The waystone already gets its own banner from the render layer — adding
+  // one here doubled the poles.)
 
   // 4. Nature in clusters: three groves, one rock outcrop, then only light
   //    flower/bush garnish across the meadow.
@@ -1272,6 +1332,7 @@ function genWoods(ctx: Ctx): MapData {
   const arena = arenaAnchor(ctx);
   quantizeElevation(ctx, fractalNoise(rng, 21, 7), [0.58, 0.76]);
   majoritySmooth(ctx, 2);
+  removeSmallPlateaus(ctx, 28);
   const heart = { x: w / 2 - 2 + rng.int(5), y: Math.floor(h * 0.4) + rng.int(5) };
   stampSealedPlateau(ctx, heart.x, heart.y, 9 + rng.next() * 2, 2);
   stampSealedPlateau(ctx, arena.x, arena.y, 7.5, 2);
@@ -1332,6 +1393,7 @@ function genSnow(ctx: Ctx): MapData {
   const arena = arenaAnchor(ctx);
   quantizeElevation(ctx, fractalNoise(rng, 20, 7), [0.54, 0.72]);
   majoritySmooth(ctx, 2);
+  removeSmallPlateaus(ctx, 28);
   carveRidgeBarrier(ctx, false, 2, [0.65], [0.3, 0.48]);
   carveRidgeBarrier(ctx, true, 2, [0.5], [0.55, 0.7]);
   stampSealedPlateau(ctx, arena.x, arena.y, 8, 2);
@@ -1344,6 +1406,10 @@ function genSnow(ctx: Ctx): MapData {
   carveBarrier(ctx, {
     vertical: false, tile: TileKind.WATER, width: 2, gapTile: TileKind.ICE,
     gaps: [0.3], band: [0.52, 0.68],
+  });
+  carveBarrier(ctx, {
+    vertical: false, tile: TileKind.WATER, width: 2, gapTile: TileKind.ICE,
+    gaps: [0.65], band: [0.25, 0.35],
   });
 
   const pairs = cliffPass(ctx);
@@ -1373,10 +1439,12 @@ function genDesert(ctx: Ctx): MapData {
 
   // Steep dune ridges: stretched noise quantized into long elevation walls,
   // plus two deliberate canyon-wall ridge lines with passes.
-  quantizeElevation(ctx, makeNoise(rng, 34, 11), [0.55, 0.78]);
-  majoritySmooth(ctx, 1);
+  quantizeElevation(ctx, makeNoise(rng, 30, 30), [0.66, 0.86]);
+  majoritySmooth(ctx, 3);
+  removeSmallPlateaus(ctx, 44);
   carveRidgeBarrier(ctx, true, 2, [0.55], [0.3, 0.45]);
   carveRidgeBarrier(ctx, false, 2, [0.4], [0.45, 0.6]);
+  carveRidgeBarrier(ctx, true, 2, [0.3], [0.62, 0.78]);
 
   // Ruin clusters: stone-floor blobs raised into mesas; cluster 0 is the
   // far-NE boss ruin.
@@ -1450,6 +1518,7 @@ function genLava(ctx: Ctx): MapData {
   const arena = arenaAnchor(ctx);
   quantizeElevation(ctx, fractalNoise(rng, 19, 7), [0.55, 0.72]);
   majoritySmooth(ctx, 2);
+  removeSmallPlateaus(ctx, 28);
   stampSealedPlateau(ctx, arena.x, arena.y, 7.5, 2);
 
   // Two wide lava channels (real barriers) crossed only at basalt bridges.
@@ -1460,6 +1529,10 @@ function genLava(ctx: Ctx): MapData {
   carveBarrier(ctx, {
     vertical: false, tile: TileKind.LAVA, width: 3, gapTile: TileKind.BASALT,
     gaps: [0.35], band: [0.42, 0.62],
+  });
+  carveBarrier(ctx, {
+    vertical: false, tile: TileKind.LAVA, width: 3, gapTile: TileKind.BASALT,
+    gaps: [0.6], band: [0.22, 0.32],
   });
 
   // Scattered lava pools away from the spawn corner and the roost.

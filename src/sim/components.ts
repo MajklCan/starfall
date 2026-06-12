@@ -54,6 +54,9 @@ export const EnemyC = defineComponent({
   enraged: Types.ui8,
   /** Index of owning spawner in mapData.spawners, or 255 (boss/none). */
   spawnerIdx: Types.ui8,
+  /** Wall-steering: perpendicular detour side (±1) while detourTicks > 0. */
+  detourSign: Types.i8,
+  detourTicks: Types.ui8,
 });
 
 export const BossTag = defineComponent();
