@@ -24,6 +24,7 @@ import { tileToScreen } from './iso';
 import { FACINGS_8 } from './voxel/model-types';
 import { enemyEntry, playerEntry } from './voxel/manifest';
 import { ensureFxTextures, FX_COIN_KEY, FX_GLOW_KEY } from './fx';
+import { terrainLiftSmooth } from './terrain';
 
 export interface PlayerAnimState {
   moving: boolean;
@@ -61,11 +62,22 @@ export class EntitySync {
     container.add(this.hpBars);
   }
 
-  /** Interpolated screen position of an entity. */
+  /**
+   * Interpolated screen position of an entity, lifted by smooth terrain
+   * elevation (entities glide up ramps; camera follow rides along).
+   */
   screenPos(eid: number, alpha: number): { x: number; y: number } {
     const x = PrevPosition.x[eid] + (Position.x[eid] - PrevPosition.x[eid]) * alpha;
     const y = PrevPosition.y[eid] + (Position.y[eid] - PrevPosition.y[eid]) * alpha;
-    return tileToScreen(x, y);
+    const s = tileToScreen(x, y);
+    return { x: s.x, y: s.y - terrainLiftSmooth(x, y) };
+  }
+
+  /** Ground-plane screen y (no elevation lift) — used for depth sorting. */
+  private groundDepth(eid: number, alpha: number): number {
+    const x = PrevPosition.x[eid] + (Position.x[eid] - PrevPosition.x[eid]) * alpha;
+    const y = PrevPosition.y[eid] + (Position.y[eid] - PrevPosition.y[eid]) * alpha;
+    return tileToScreen(x, y).y;
   }
 
   sync(world: SimWorld, alpha: number, player: PlayerAnimState): void {
@@ -108,7 +120,7 @@ export class EntitySync {
     sprite.setOrigin(0.5, entry.originY);
     const s = this.screenPos(eid, alpha);
     sprite.setPosition(s.x, s.y);
-    sprite.setDepth(s.y);
+    sprite.setDepth(this.groundDepth(eid, alpha));
     sprite.setVisible(world.player.respawnTicks <= 0);
     this.applyHurtFlash(sprite, eid, 0xff6060);
   }
@@ -137,7 +149,7 @@ export class EntitySync {
       sprite.setOrigin(0.5, entry.originY);
       const s = this.screenPos(eid, alpha);
       sprite.setPosition(s.x, s.y);
-      sprite.setDepth(s.y);
+      sprite.setDepth(this.groundDepth(eid, alpha));
       this.applyHurtFlash(sprite, eid, 0xffffff);
       // HP micro-bar, only when damaged.
       const hp = Health.hp[eid];
@@ -163,8 +175,8 @@ export class EntitySync {
       if (sprite.texture.key !== key && this.scene.textures.exists(key)) sprite.setTexture(key);
       sprite.setOrigin(0.5, 0.5);
       const s = this.screenPos(eid, alpha);
-      sprite.setPosition(s.x, s.y - 14); // fly above the ground plane
-      sprite.setDepth(s.y + 14);
+      sprite.setPosition(s.x, s.y - 14); // fly above the (elevation-lifted) ground
+      sprite.setDepth(this.groundDepth(eid, alpha) + 14);
       const dx = ProjectileC.dirX[eid];
       const dy = ProjectileC.dirY[eid];
       const sdx = (dx - dy) * (ISO.TILE_W / 2);
@@ -214,10 +226,11 @@ export class EntitySync {
         this.ground.set(g.uid, entry);
       }
       const s = tileToScreen(g.x, g.y);
-      entry.sprite.setPosition(s.x, s.y);
+      const lift = terrainLiftSmooth(g.x, g.y);
+      entry.sprite.setPosition(s.x, s.y - lift);
       entry.sprite.setDepth(s.y);
       if (entry.glow) {
-        entry.glow.setPosition(s.x, s.y + 2);
+        entry.glow.setPosition(s.x, s.y + 2 - lift);
         entry.glow.setDepth(s.y - 2);
       }
     }

@@ -36,6 +36,21 @@ export function btn(label: string, className = ''): HTMLButtonElement {
   return b;
 }
 
+/**
+ * Render text with [Q]-style hotkey tokens as styled key chips, e.g.
+ * "Slash [Q] the trees" → text, <span class=sf-key>Q</span>, text.
+ */
+export function richText(text: string, className = ''): HTMLElement {
+  const wrap = el('span', className);
+  const parts = text.split(/\[([A-Za-z0-9?]{1,4})\]/g);
+  for (let i = 0; i < parts.length; i++) {
+    if (parts[i] === '') continue;
+    if (i % 2 === 1) wrap.appendChild(el('span', 'sf-key', parts[i]));
+    else wrap.appendChild(document.createTextNode(parts[i]));
+  }
+  return wrap;
+}
+
 export function keyChip(key: string, label: string): HTMLElement {
   const chip = el('span', 'sf-chip');
   chip.appendChild(el('span', 'sf-key', key));

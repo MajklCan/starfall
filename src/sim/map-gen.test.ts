@@ -54,6 +54,36 @@ function flood(map: MapData): Uint8Array {
   return reached;
 }
 
+/** 4-dir BFS step-distance from spawn (-1 = unreachable). */
+function bfsDistances(map: MapData): Int32Array {
+  const { width: w, height: h, walkability: walk } = map;
+  const dist = new Int32Array(w * h).fill(-1);
+  const start = Math.floor(map.playerSpawn.y) * w + Math.floor(map.playerSpawn.x);
+  if (walk[start] !== 1) return dist;
+  const queue = new Int32Array(w * h);
+  let head = 0;
+  let tail = 0;
+  queue[tail++] = start;
+  dist[start] = 0;
+  while (head < tail) {
+    const i = queue[head++];
+    const x = i % w;
+    const y = (i / w) | 0;
+    for (const n of [
+      x > 0 ? i - 1 : -1,
+      x < w - 1 ? i + 1 : -1,
+      y > 0 ? i - w : -1,
+      y < h - 1 ? i + w : -1,
+    ]) {
+      if (n >= 0 && walk[n] === 1 && dist[n] === -1) {
+        dist[n] = dist[i] + 1;
+        queue[tail++] = n;
+      }
+    }
+  }
+  return dist;
+}
+
 const reachedAt = (map: MapData, r: Uint8Array, x: number, y: number): boolean =>
   r[Math.floor(y) * map.width + Math.floor(x)] === 1;
 
@@ -66,6 +96,7 @@ describe('determinism', () => {
       const b = generateMap(id, SEED);
       expect(b.tiles).toEqual(a.tiles);
       expect(b.walkability).toEqual(a.walkability);
+      expect(b.elevation).toEqual(a.elevation);
       expect(b.decorations).toEqual(a.decorations);
       expect(b.nodes).toEqual(a.nodes);
       expect(b.spawners).toEqual(a.spawners);
@@ -92,6 +123,7 @@ describe('shared invariants', () => {
       expect(map.height).toBe(def.height);
       expect(map.tiles.length).toBe(def.width * def.height);
       expect(map.walkability.length).toBe(def.width * def.height);
+      expect(map.elevation.length).toBe(def.width * def.height);
     }
   });
 
@@ -155,22 +187,98 @@ describe('shared invariants', () => {
     }
   });
 
-  it('solid props and nodes keep min spacing 1.5', () => {
-    const map = get(MapId.WOODS);
-    const pts = [
-      ...map.decorations.filter((d) => DECOR_BLOCKS.has(d.kind)).map((d) => ({ x: d.x, y: d.y })),
-      ...map.nodes.map((n) => ({ x: n.x, y: n.y })),
-    ];
-    for (let i = 0; i < pts.length; i++) {
-      for (let j = i + 1; j < pts.length; j++) {
-        const d = Math.hypot(pts[i].x - pts[j].x, pts[i].y - pts[j].y);
-        expect(d).toBeGreaterThanOrEqual(1.49);
+  // Thicket walls intentionally place trees on ADJACENT tiles (contiguous
+  // tree-wall barriers), so the old 1.5 spacing no longer holds globally.
+  // The real invariant: no two props ever share a tile (no z-fighting).
+  it('solid props and nodes never share a tile', () => {
+    for (const id of [MapId.WOODS, MapId.DESERT]) {
+      const map = get(id);
+      const seen = new Set<number>();
+      const pts = [
+        ...map.decorations.map((d) => ({ x: d.x, y: d.y })),
+        ...map.nodes.map((n) => ({ x: n.x, y: n.y })),
+      ];
+      for (const p of pts) {
+        const key = Math.floor(p.y) * map.width + Math.floor(p.x);
+        expect(seen.has(key)).toBe(false);
+        seen.add(key);
       }
     }
   });
 });
 
-// ── Connectivity ────────────────────────────────────────────────────────────
+// ── Elevation ───────────────────────────────────────────────────────────────
+
+describe('elevation', () => {
+  it('adjacent walkable tiles never differ by more than 1 step (all maps, all seeds)', () => {
+    for (const seed of [SEED, ...EXTRA_SEEDS]) {
+      for (const id of ALL_MAP_IDS) {
+        const map = generateMap(id, seed);
+        const { width: w, height: h, walkability: walk, elevation: elev } = map;
+        for (let y = 0; y < h; y++) {
+          for (let x = 0; x < w; x++) {
+            const i = y * w + x;
+            if (walk[i] !== 1) continue;
+            for (const n of [x < w - 1 ? i + 1 : -1, y < h - 1 ? i + w : -1]) {
+              if (n < 0 || walk[n] !== 1) continue;
+              const d = Math.abs(elev[i] - elev[n]);
+              if (d > 1) {
+                expect.fail(
+                  `map ${id} seed ${seed}: walkable tiles ${i} and ${n} differ by ${d} elevation steps`
+                );
+              }
+            }
+          }
+        }
+      }
+    }
+  });
+
+  it('elevation levels stay within 0..3', () => {
+    for (const id of ALL_MAP_IDS) {
+      const map = get(id);
+      for (let i = 0; i < map.elevation.length; i++) {
+        expect(map.elevation[i]).toBeLessThanOrEqual(3);
+      }
+    }
+  });
+
+  it('wild maps have real relief: raised ground exists but the map is not all cliffline', () => {
+    for (const id of WILD_IDS) {
+      const map = get(id);
+      let raised = 0;
+      for (let i = 0; i < map.elevation.length; i++) if (map.elevation[i] >= 1) raised++;
+      const frac = raised / map.elevation.length;
+      expect(frac).toBeGreaterThan(0.08);
+      expect(frac).toBeLessThan(0.85);
+    }
+  });
+
+  it('boss arena sits raised (elevation >= 1) on at least 3 of 4 wild maps', () => {
+    let raised = 0;
+    for (const id of WILD_IDS) {
+      const map = get(id);
+      const arena = map.bossArena as { x: number; y: number };
+      const e = map.elevation[Math.floor(arena.y) * map.width + Math.floor(arena.x)];
+      if (e >= 1) raised++;
+    }
+    expect(raised).toBeGreaterThanOrEqual(3);
+  });
+
+  it('BASE buildable area is flat (single elevation level)', () => {
+    for (const seed of [SEED, ...EXTRA_SEEDS]) {
+      const map = generateMap(MapId.BASE, seed);
+      const b = map.buildable as Uint8Array;
+      const levels = new Set<number>();
+      for (let i = 0; i < b.length; i++) {
+        if (b[i] === 1) levels.add(map.elevation[i]);
+      }
+      expect(levels.size).toBe(1);
+    }
+  });
+});
+
+// ── Connectivity & structure ────────────────────────────────────────────────
 
 describe('connectivity', () => {
   it('flood fill from spawn reaches waystone, boss arena, spawners, >=90% of nodes', () => {
@@ -187,6 +295,31 @@ describe('connectivity', () => {
         }
         const ok = map.nodes.filter((n) => reachedAt(map, r, n.x, n.y)).length;
         expect(ok / map.nodes.length).toBeGreaterThanOrEqual(0.9);
+      }
+    }
+  });
+
+  it('wild maps force detours: >15% of walkable tiles lie well off the straight line', () => {
+    for (const seed of [SEED, ...EXTRA_SEEDS]) {
+      for (const id of WILD_IDS) {
+        const map = generateMap(id, seed);
+        const dist = bfsDistances(map);
+        const sx = map.playerSpawn.x;
+        const sy = map.playerSpawn.y;
+        let walkable = 0;
+        let detoured = 0;
+        for (let y = 0; y < map.height; y++) {
+          for (let x = 0; x < map.width; x++) {
+            const i = y * map.width + x;
+            if (map.walkability[i] !== 1) continue;
+            walkable++;
+            const d = dist[i];
+            if (d < 0) continue; // unreachable pocket — counts in denominator only
+            const straight = Math.hypot(x + 0.5 - sx, y + 0.5 - sy);
+            if (straight >= 1 && d > 1.8 * straight) detoured++;
+          }
+        }
+        expect(detoured / walkable).toBeGreaterThan(0.15);
       }
     }
   });
@@ -227,6 +360,16 @@ describe('nodes', () => {
       }
     }
   });
+
+  it('nodes spread across the map, not one corner (spatial spread sanity)', () => {
+    for (const id of WILD_IDS) {
+      const map = get(id);
+      const xs = map.nodes.map((n) => n.x);
+      const ys = map.nodes.map((n) => n.y);
+      expect(Math.max(...xs) - Math.min(...xs)).toBeGreaterThan(map.width * 0.45);
+      expect(Math.max(...ys) - Math.min(...ys)).toBeGreaterThan(map.height * 0.45);
+    }
+  });
 });
 
 describe('spawners', () => {
@@ -265,6 +408,33 @@ describe('spawners', () => {
   });
 });
 
+// ── Decor sanity (playtest feedback) ────────────────────────────────────────
+
+describe('decor sanity', () => {
+  it('CAMPFIRE and BANNER appear ONLY at BASE', () => {
+    for (const seed of [SEED, ...EXTRA_SEEDS]) {
+      for (const id of WILD_IDS) {
+        const map = generateMap(id, seed);
+        for (const d of map.decorations) {
+          expect(d.kind).not.toBe(DecorKind.CAMPFIRE);
+          expect(d.kind).not.toBe(DecorKind.BANNER);
+          expect(d.kind).not.toBe(DecorKind.FENCE);
+        }
+      }
+    }
+  });
+
+  it('flowers/mushrooms stay a light garnish on wild maps', () => {
+    for (const id of WILD_IDS) {
+      const map = get(id);
+      const garnish = map.decorations.filter(
+        (d) => d.kind === DecorKind.FLOWERS || d.kind === DecorKind.MUSHROOM
+      );
+      expect(garnish.length).toBeLessThan(map.decorations.length * 0.25);
+    }
+  });
+});
+
 // ── BASE specifics ──────────────────────────────────────────────────────────
 
 describe('BASE — Crash Site', () => {
@@ -297,6 +467,17 @@ describe('BASE — Crash Site', () => {
       }
     }
     expect(count).toBeGreaterThan(400);
+  });
+
+  it('reads like a valley: raised rim and a low river terrace exist', () => {
+    let rim = 0;
+    let terrace = 0;
+    for (let i = 0; i < map.elevation.length; i++) {
+      if (map.elevation[i] === 2) rim++;
+      if (map.elevation[i] === 0) terrace++;
+    }
+    expect(rim).toBeGreaterThan(100);
+    expect(terrace).toBeGreaterThan(100);
   });
 
   it('spawn sits just east of the wreck; waystone ~6 tiles east of spawn', () => {
@@ -390,10 +571,10 @@ describe('wild maps', () => {
 
   it('decor density per biome is within spec', () => {
     const ranges: Partial<Record<MapIdValue, [number, number]>> = {
-      [MapId.WOODS]: [240, 330],
-      [MapId.SNOW]: [200, 280],
-      [MapId.DESERT]: [170, 250],
-      [MapId.LAVA]: [160, 235],
+      [MapId.WOODS]: [260, 400],
+      [MapId.SNOW]: [190, 280],
+      [MapId.DESERT]: [160, 250],
+      [MapId.LAVA]: [150, 235],
     };
     for (const id of WILD_IDS) {
       const [lo, hi] = ranges[id] as [number, number];

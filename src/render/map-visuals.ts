@@ -10,7 +10,7 @@ import { BuildingDefId, DecorKind, MapId } from '@sim/ids';
 import type { Building, Decoration, MapData, ResourceNode, SimWorld } from '@sim/types';
 import { BUILDING_TABLE } from '@sim/defs/building-defs';
 import { tileToScreen } from './iso';
-import { buildTerrain, type TerrainHandle } from './terrain';
+import { buildTerrain, terrainLiftAt, type TerrainHandle } from './terrain';
 import { staticOriginY } from './voxel/manifest';
 import { ensureFxTextures, FX_GLOW_KEY, FX_PAD_KEY } from './fx';
 import { PALETTE as P } from './voxel/palette';
@@ -67,7 +67,7 @@ export class MapVisuals {
     const key = `vx-decor-${dec.kind}${open ? '-open' : ''}`;
     if (!this.scene.textures.exists(key)) return;
     const s = tileToScreen(dec.x, dec.y);
-    const sprite = this.scene.add.image(s.x, s.y, key);
+    const sprite = this.scene.add.image(s.x, s.y - terrainLiftAt(dec.x, dec.y), key);
     sprite.setOrigin(0.5, staticOriginY(key));
     sprite.setDepth(s.y);
     this.container.add(sprite);
@@ -78,7 +78,7 @@ export class MapVisuals {
     const depleted = node.hp <= 0;
     const key = `vx-node-${node.kind}${depleted ? '-depleted' : ''}`;
     const s = tileToScreen(node.x, node.y);
-    const sprite = this.scene.add.image(s.x, s.y, key);
+    const sprite = this.scene.add.image(s.x, s.y - terrainLiftAt(node.x, node.y), key);
     sprite.setOrigin(0.5, staticOriginY(key));
     sprite.setDepth(s.y);
     this.container.add(sprite);
@@ -87,8 +87,10 @@ export class MapVisuals {
 
   private addWreck(wreck: { x: number; y: number }): void {
     const def = BUILDING_TABLE[BuildingDefId.SHIP_WRECK];
-    const s = tileToScreen(wreck.x + def.footprint.w / 2, wreck.y + def.footprint.h / 2);
-    const sprite = this.scene.add.image(s.x, s.y, 'vx-bld-0');
+    const cx = wreck.x + def.footprint.w / 2;
+    const cy = wreck.y + def.footprint.h / 2;
+    const s = tileToScreen(cx, cy);
+    const sprite = this.scene.add.image(s.x, s.y - terrainLiftAt(cx, cy), 'vx-bld-0');
     sprite.setOrigin(0.5, staticOriginY('vx-bld-0', 0.8));
     sprite.setDepth(s.y);
     this.container.add(sprite);
@@ -101,8 +103,10 @@ export class MapVisuals {
     const isRocket = b.defId === BuildingDefId.ROCKET_ASSEMBLY;
     const key = isRocket ? this.rocketKey() : `vx-bld-${b.defId}`;
     if (!this.scene.textures.exists(key)) return;
-    const s = tileToScreen(b.x + def.footprint.w / 2, b.y + def.footprint.h / 2);
-    const sprite = this.scene.add.image(s.x, s.y, key);
+    const cx = b.x + def.footprint.w / 2;
+    const cy = b.y + def.footprint.h / 2;
+    const s = tileToScreen(cx, cy);
+    const sprite = this.scene.add.image(s.x, s.y - terrainLiftAt(cx, cy), key);
     sprite.setOrigin(0.5, staticOriginY(key, 0.8));
     sprite.setDepth(s.y);
     this.container.add(sprite);
@@ -117,7 +121,8 @@ export class MapVisuals {
 
   private addWaystone(pos: { x: number; y: number }): void {
     const s = tileToScreen(pos.x, pos.y);
-    const glow = this.scene.add.image(s.x, s.y, FX_GLOW_KEY);
+    const lift = terrainLiftAt(pos.x, pos.y);
+    const glow = this.scene.add.image(s.x, s.y - lift, FX_GLOW_KEY);
     glow.setTint(P.ECHO_CYAN);
     glow.setBlendMode(Phaser.BlendModes.ADD);
     glow.setScale(1.6, 1.6);
@@ -126,12 +131,12 @@ export class MapVisuals {
     this.waystoneGlow = glow;
     this.staticSprites.push(glow);
 
-    const pad = this.scene.add.image(s.x, s.y, FX_PAD_KEY);
+    const pad = this.scene.add.image(s.x, s.y - lift, FX_PAD_KEY);
     pad.setDepth(s.y - 3);
     this.container.add(pad);
     this.staticSprites.push(pad);
 
-    const banner = this.scene.add.image(s.x + 18, s.y - 8, 'vx-decor-9');
+    const banner = this.scene.add.image(s.x + 18, s.y - 8 - lift, 'vx-decor-9');
     banner.setOrigin(0.5, staticOriginY('vx-decor-9'));
     banner.setDepth(s.y - 8 + 1);
     this.container.add(banner);

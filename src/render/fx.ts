@@ -8,7 +8,14 @@
 import Phaser from 'phaser';
 import { ISO } from '../config';
 import { tileToScreen } from './iso';
+import { terrainLiftAt, terrainLiftSmooth } from './terrain';
 import { PALETTE as P } from './voxel/palette';
+
+/** Elevation-lifted screen position for a (possibly moving) FX anchor. */
+function fxScreen(tx: number, ty: number): { x: number; y: number } {
+  const s = tileToScreen(tx, ty);
+  return { x: s.x, y: s.y - terrainLiftSmooth(tx, ty) };
+}
 
 export const FX_COIN_KEY = 'fx-coin';
 export const FX_GLOW_KEY = 'fx-glow';
@@ -94,9 +101,9 @@ export class FxManager {
     ensureFxTextures(scene);
   }
 
-  /** Floating damage number at a tile pos. */
+  /** Floating damage number at a tile pos (elevation-aware). */
   damageNumber(tx: number, ty: number, amount: number, crit: boolean, target: string): void {
-    const s = tileToScreen(tx, ty);
+    const s = fxScreen(tx, ty);
     const color = target === 'player' ? '#ff5a5a' : crit ? '#ffd84a' : '#ffffff';
     const text = this.pool.pop() ?? this.makeText();
     text.setText(`${Math.max(1, Math.round(amount))}`);
@@ -128,7 +135,8 @@ export class FxManager {
     const s = tileToScreen(tx, ty);
     const d = tileToScreen(tx + dirX, ty + dirY);
     const angle = Math.atan2(d.y - s.y, d.x - s.x);
-    const g = this.scene.add.graphics({ x: s.x, y: s.y - 10 });
+    const lifted = fxScreen(tx, ty);
+    const g = this.scene.add.graphics({ x: lifted.x, y: lifted.y - 10 });
     g.setDepth(s.y + 10);
     this.container.add(g);
     g.lineStyle(3, 0xf2f6ff, 0.9);
@@ -153,7 +161,7 @@ export class FxManager {
 
   /** Level-up: expanding cyan ring + white flash at the player. */
   levelUpRing(tx: number, ty: number): void {
-    const s = tileToScreen(tx, ty);
+    const s = fxScreen(tx, ty);
     this.ring(s.x, s.y, P.ECHO_CYAN, 60, 600);
     this.ring(s.x, s.y, 0xffffff, 40, 450);
     this.scene.cameras.main.flash(220, 200, 255, 245);
@@ -161,7 +169,7 @@ export class FxManager {
 
   /** Pickup sparkle (gold or rarity-tinted) at the player. */
   pickupSparkle(tx: number, ty: number, color: number): void {
-    const s = tileToScreen(tx, ty);
+    const s = fxScreen(tx, ty);
     for (let i = 0; i < 5; i++) {
       const a = Math.random() * Math.PI * 2;
       const r = 6 + Math.random() * 10;
@@ -184,7 +192,7 @@ export class FxManager {
 
   /** Big burst for boss deaths. */
   bossDeathBurst(tx: number, ty: number): void {
-    const s = tileToScreen(tx, ty);
+    const s = fxScreen(tx, ty);
     this.ring(s.x, s.y, 0xffffff, 110, 700);
     this.ring(s.x, s.y, 0xffb83d, 80, 600);
     this.ring(s.x, s.y, P.EMBER, 50, 500);
@@ -206,7 +214,8 @@ export class FxManager {
 
   /** Small dust puff when a resource node breaks. */
   nodePuff(tx: number, ty: number): void {
-    const s = tileToScreen(tx, ty);
+    const flat = tileToScreen(tx, ty);
+    const s = { x: flat.x, y: flat.y - terrainLiftAt(tx, ty) };
     for (let i = 0; i < 4; i++) {
       const dot = this.scene.add.image(
         s.x + Math.random() * 18 - 9,
@@ -239,7 +248,8 @@ export class FxManager {
    * fade slightly — the UI's victory screen takes over.
    */
   rocketLaunch(padTx: number, padTy: number): void {
-    const s = tileToScreen(padTx, padTy);
+    const flat = tileToScreen(padTx, padTy);
+    const s = { x: flat.x, y: flat.y - terrainLiftAt(padTx, padTy) };
     const cam = this.scene.cameras.main;
     cam.shake(2500, 0.006);
 

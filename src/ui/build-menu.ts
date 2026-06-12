@@ -80,6 +80,9 @@ function buildCard(world: SimWorld, def: BuildingDef): HTMLElement {
   return card;
 }
 
+/** Armed on open/close so the lack-pulse plays once per open, not per re-render. */
+let pulseArmed = true;
+
 export const buildPanel: PanelDef = {
   id: 'build',
   title: 'Build — Crash Site',
@@ -92,11 +95,24 @@ export const buildPanel: PanelDef = {
     ].join('|');
   },
   render(body, world) {
+    if (world.buildings.length === 0) {
+      body.appendChild(
+        el('div', 'sf-build-empty', 'Start with a Lumber Mill — slash trees if you are short on Wood.')
+      );
+    }
     const grid = el('div', 'sf-build-grid');
+    if (pulseArmed) {
+      // First render of this open: pulse unaffordable cost chips so the blocker pops.
+      grid.classList.add('pulse-open');
+      pulseArmed = false;
+    }
     for (const def of BUILDING_TABLE) {
       if (def.kind === 'wreck') continue;
       grid.appendChild(buildCard(world, def));
     }
     body.appendChild(grid);
+  },
+  onClose() {
+    pulseArmed = true;
   },
 };

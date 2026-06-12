@@ -7,7 +7,7 @@
 import { getAudio, type AudioChannel } from '@render/audio';
 import { SAVE_KEY, saveToLocalStorage } from '@sim/save-load';
 import { getWorld } from '../state';
-import { btn, controlsList, el } from './dom';
+import { btn, controlsList, el, richText } from './dom';
 import { panels, type PanelDef } from './panels';
 import { showToast } from './toasts';
 
@@ -89,6 +89,14 @@ export const pausePanel: PanelDef = {
   },
 };
 
+const HOW_DO_I: ReadonlyArray<readonly [string, string]> = [
+  ['Collect resources', 'Slash [Q] trees, rocks and ore nodes — production buildings automate it later.'],
+  ['Build', 'Press [B] at the Crash Site, pick a building, click a clear flat spot.'],
+  ['Travel', 'Stand at a Waystone and press [F] to pick a destination — travel is free.'],
+  ['Get gear', 'Enemies, crates and chests drop loot; the Blacksmith sells era-gated stock.'],
+  ['Win', 'Build all five keystones, fund the Rocket in 3 stages at the Assembly, launch.'],
+];
+
 export const helpPanel: PanelDef = {
   id: 'help',
   title: 'Field Manual',
@@ -100,6 +108,15 @@ export const helpPanel: PanelDef = {
       el('div', 'sf-help-loop', 'Fight → Loot → Build → Advance the tech tree → Launch')
     );
     body.appendChild(controlsList());
+    body.appendChild(el('div', 'sf-col-head', 'How do I…?'));
+    const howto = el('div', 'sf-howto');
+    for (const [q, a] of HOW_DO_I) {
+      const row = el('div', 'sf-howto-row');
+      row.appendChild(el('span', 'sf-howto-q', q));
+      row.appendChild(richText(a, 'sf-howto-a'));
+      howto.appendChild(row);
+    }
+    body.appendChild(howto);
     body.appendChild(
       el(
         'div',

@@ -8,6 +8,7 @@
 import './style.css';
 import { getWorld, onSimEvents } from '../state';
 import { el, initTooltip } from './dom';
+import { hintsFrame } from './hints';
 import { Hud } from './hud';
 import { panels } from './panels';
 import { handleSimEvents, initToasts, toastsFrame } from './toasts';
@@ -86,6 +87,7 @@ export function initUi(): void {
       hud.update(world);
       panels.frame(world);
       toastsFrame(world);
+      hintsFrame(world);
     }
     window.requestAnimationFrame(loop);
   };

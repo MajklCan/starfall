@@ -13,10 +13,11 @@ import { SAVE_KEY } from '@sim/save-load';
 import { ERA_NAMES } from '@sim/ids';
 import type { SimEvent, SimWorld } from '@sim/types';
 import { SIM } from '../config';
-import { btn, el, fmtTime, stars } from './dom';
+import { btn, el, fmtTime, richText, stars } from './dom';
 
 let toastWrap: HTMLElement;
 let tickerWrap: HTMLElement;
+let manualWrap: HTMLElement;
 let echoWrap: HTMLElement;
 let bannerEl: HTMLElement;
 let deathEl: HTMLElement;
@@ -29,8 +30,9 @@ export function initToasts(root: HTMLElement): void {
 
   const bl = el('div', 'sf-bl');
   tickerWrap = el('div', 'sf-ticker');
+  manualWrap = el('div', 'sf-manual');
   echoWrap = el('div', 'sf-echo');
-  bl.append(tickerWrap, echoWrap);
+  bl.append(tickerWrap, manualWrap, echoWrap);
   root.appendChild(bl);
 
   bannerEl = el('div', 'sf-banner hidden');
@@ -57,6 +59,26 @@ export function showToast(text: string, error = false): void {
     toast.classList.add('out');
     window.setTimeout(() => toast.remove(), 400);
   }, 3000);
+}
+
+// ── FIELD MANUAL cards (first-session guidance, amber — distinct from ECHO) ─
+
+/**
+ * One amber "FIELD MANUAL" guidance card. The caller (hints.ts) enforces the
+ * one-visible-at-a-time queue; onDone fires after the card fully leaves.
+ */
+export function showManualCard(text: string, onDone: () => void): void {
+  const card = el('div', 'sf-manual-card sf-scanlines');
+  card.appendChild(el('div', 'sf-manual-head', 'FIELD MANUAL'));
+  card.appendChild(richText(text, 'sf-manual-text'));
+  manualWrap.appendChild(card);
+  window.setTimeout(() => {
+    card.classList.add('out');
+    window.setTimeout(() => {
+      card.remove();
+      onDone();
+    }, 400);
+  }, 6500);
 }
 
 // ── Pickup ticker (bottom-left, above ECHO) ─────────────────────────────────

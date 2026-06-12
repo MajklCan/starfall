@@ -12,7 +12,7 @@ import type { SimWorld } from '@sim/types';
 import { PLAYER, xpForLevel } from '../config';
 import { getPlacementMode } from '../state';
 import { el, keyChip, resourceDot } from './dom';
-import { nearestInteractable } from './interact';
+import { contextualHint } from './interact';
 
 function setText(node: HTMLElement, text: string): void {
   if (node.textContent !== text) node.textContent = text;
@@ -151,7 +151,7 @@ export class Hud {
     if (getPlacementMode() !== null) {
       hint = 'Click to place — right-click to cancel';
     } else if (p.respawnTicks === 0) {
-      hint = nearestInteractable(world)?.label ?? '';
+      hint = contextualHint(world) ?? '';
     }
     this.hintEl.classList.toggle('hidden', hint === '');
     setText(this.hintEl, hint);

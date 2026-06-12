@@ -4,12 +4,20 @@
  *
  * Pure sim: every random draw goes through one Rng seeded from (seed, mapId)
  * and the generation order is fixed, so the same inputs always yield a
- * deep-equal MapData. Pipeline per biome:
- *   terrain noise → 2-tile border ring → biome features (river / lake / ice /
- *   ruins / lava channels) → boss-arena clearing → waystone+spawn clearing →
- *   resource nodes → spawner zones → decoration scatter (solid props block
- *   walkability) → connectivity carve (flood-fill from spawn; carve paths to
- *   waystone / boss arena / nodes / spawners) → (BASE only) buildable mask.
+ * deep-equal MapData. Pipeline per wild biome:
+ *   terrain noise → 2-tile border ring → quantized ELEVATION plateaus
+ *   (discrete levels 0..2, majority-smoothed into coherent regions) → boss
+ *   plateau stamp → winding impassable barriers (river arms / crevasses /
+ *   lava channels, each with 1-2 crossing gaps) → CLIFF pass (every adjacent
+ *   level change becomes a 2-tile unwalkable rim) → deliberate 3-wide RAMP
+ *   cuts (elevation stair-stepped so adjacent walkable diffs stay ≤ 1) →
+ *   spawn/waystone/arena clearings → region labeling → nodes + spawners
+ *   distributed round-robin across the separated regions → decoration scatter
+ *   (solid props block walkability; woods adds contiguous thicket walls) →
+ *   connectivity carve (flood-fill from spawn; carve paths to waystone / boss
+ *   arena / nodes / spawners) → elevation-invariant fixpoint (smooths carved
+ *   paths into stair ramps; guarantees |Δelev| ≤ 1 between adjacent walkable
+ *   tiles) → (BASE only) buildable mask, kept flat at the meadow level.
  */
 
 import { secondsToTicks } from '../config';
@@ -25,70 +33,22 @@ import {
 } from './ids';
 import { Rng } from './rng';
 import type { Decoration, MapData, MapDef, ResourceNode, SpawnerZone } from './types';
-import { DECOR_BLOCKS, MAP_TABLE } from './defs/map-defs';
+import {
+  BASE_DECOR,
+  DECOR_BLOCKS,
+  DENSE_DECOR,
+  DENSE_SPACING,
+  DESERT_DECOR,
+  LAVA_DECOR,
+  MAP_TABLE,
+  NODE_MAX_HP,
+  SNOW_DECOR,
+  SOLID_SPACING,
+  THICKET_KINDS,
+  WOODS_DECOR,
+} from './defs/map-defs';
 
 export { DECOR_BLOCKS };
-
-// ── Tuning tables ───────────────────────────────────────────────────────────
-
-const NODE_MAX_HP: Record<NodeKindValue, number> = {
-  [NodeKind.TREE]: 3,
-  [NodeKind.STONE_ROCK]: 4,
-  [NodeKind.IRON_VEIN]: 4,
-  [NodeKind.CRYSTAL_SPIRE]: 4,
-  [NodeKind.SULFUR_VENT]: 4,
-  [NodeKind.GOLD_DEPOSIT]: 5,
-  [NodeKind.OBSIDIAN_SHARD]: 5,
-  [NodeKind.SCRAP_DEBRIS]: 3,
-};
-
-/** Small ground scatter that may sit closer together than solid props. */
-const DENSE_DECOR: Set<number> = new Set([
-  DecorKind.FLOWERS,
-  DecorKind.MUSHROOM,
-  DecorKind.BONES,
-]);
-
-const SOLID_SPACING = 1.5;
-const DENSE_SPACING = 0.8;
-
-// Weighted kind pools (repetition = weight).
-const BASE_DECOR: readonly DecorKindValue[] = [
-  DecorKind.OAK, DecorKind.OAK, DecorKind.OAK, DecorKind.OAK,
-  DecorKind.BIRCH, DecorKind.BIRCH, DecorKind.BIRCH,
-  DecorKind.BUSH, DecorKind.BUSH, DecorKind.BUSH,
-  DecorKind.FLOWERS, DecorKind.FLOWERS, DecorKind.FLOWERS, DecorKind.FLOWERS,
-  DecorKind.MUSHROOM, DecorKind.MUSHROOM,
-  DecorKind.FENCE, DecorKind.BANNER, DecorKind.CAMPFIRE,
-];
-const WOODS_DECOR: readonly DecorKindValue[] = [
-  DecorKind.OAK, DecorKind.OAK, DecorKind.OAK, DecorKind.OAK, DecorKind.OAK,
-  DecorKind.BIRCH, DecorKind.BIRCH, DecorKind.BIRCH,
-  DecorKind.DEAD_TREE, DecorKind.STUMP, DecorKind.LOG,
-  DecorKind.BUSH, DecorKind.BUSH, DecorKind.BUSH,
-  DecorKind.MUSHROOM, DecorKind.MUSHROOM,
-];
-const SNOW_DECOR: readonly DecorKindValue[] = [
-  DecorKind.PINE_SNOWY, DecorKind.PINE_SNOWY, DecorKind.PINE_SNOWY,
-  DecorKind.PINE_SNOWY, DecorKind.PINE_SNOWY,
-  DecorKind.ICE_SPIKE, DecorKind.ICE_SPIKE,
-  DecorKind.SNOWDRIFT, DecorKind.SNOWDRIFT, DecorKind.SNOWDRIFT,
-  DecorKind.FROZEN_LOG,
-  DecorKind.ROCK_SMALL, DecorKind.ROCK_SMALL,
-  DecorKind.ROCK_LARGE,
-];
-const DESERT_DECOR: readonly DecorKindValue[] = [
-  DecorKind.CACTUS, DecorKind.CACTUS, DecorKind.CACTUS, DecorKind.CACTUS,
-  DecorKind.CACTUS_TALL, DecorKind.CACTUS_TALL,
-  DecorKind.PALM, DecorKind.PALM,
-  DecorKind.BONES, DecorKind.BONES, DecorKind.BONES,
-];
-const LAVA_DECOR: readonly DecorKindValue[] = [
-  DecorKind.LAVA_ROCK, DecorKind.LAVA_ROCK, DecorKind.LAVA_ROCK,
-  DecorKind.VOLCANIC_VENT, DecorKind.VOLCANIC_VENT,
-  DecorKind.CHARRED_TREE, DecorKind.CHARRED_TREE,
-  DecorKind.CRATER, DecorKind.CRATER,
-];
 
 // ── Generation context ──────────────────────────────────────────────────────
 
@@ -115,6 +75,8 @@ interface Ctx {
   h: number;
   tiles: Uint8Array;
   walk: Uint8Array;
+  /** Elevation step per cell (0..3). Rendered at ISO.VPER px per step. */
+  elev: Uint8Array;
   /** Cells the connectivity carver must never open (border, wreck, river). */
   noCarve: Uint8Array;
   /** Positions of placed props/nodes for min-spacing checks. */
@@ -132,6 +94,7 @@ function createCtx(def: MapDef, rng: Rng): Ctx {
     h: def.height,
     tiles: new Uint8Array(size),
     walk: new Uint8Array(size).fill(1),
+    elev: new Uint8Array(size),
     noCarve: new Uint8Array(size),
     solid: [],
     decorations: [],
@@ -190,9 +153,14 @@ function markBorder(ctx: Ctx, tile: TileKindValue): void {
   }
 }
 
-/** Force a walkable disc of ground tile (spawn/waystone/boss clearings). */
+/**
+ * Force a walkable disc of ground tile (spawn/waystone/boss clearings).
+ * Also flattens elevation in the disc to the level at its center, so
+ * clearings never straddle a cliff line.
+ */
 function clearCircle(ctx: Ctx, cx: number, cy: number, r: number, tile: TileKindValue): void {
   const { w, h } = ctx;
+  const lvl = ctx.elev[Math.floor(cy) * w + Math.floor(cx)];
   for (let y = Math.max(2, Math.floor(cy - r)); y <= Math.min(h - 3, Math.ceil(cy + r)); y++) {
     for (let x = Math.max(2, Math.floor(cx - r)); x <= Math.min(w - 3, Math.ceil(cx + r)); x++) {
       const dx = x + 0.5 - cx;
@@ -202,6 +170,7 @@ function clearCircle(ctx: Ctx, cx: number, cy: number, r: number, tile: TileKind
       if (ctx.noCarve[i]) continue;
       ctx.tiles[i] = tile;
       ctx.walk[i] = 1;
+      ctx.elev[i] = lvl;
     }
   }
 }
@@ -233,6 +202,261 @@ function paintPathL(ctx: Ctx, x0: number, y0: number, x1: number, y1: number, ti
   };
   for (let x = Math.min(x0, x1); x <= Math.max(x0, x1); x++) dab(x, y0);
   for (let y = Math.min(y0, y1); y <= Math.max(y0, y1); y++) dab(x1, y);
+}
+
+// ── Elevation: plateaus, cliffs, ramps ──────────────────────────────────────
+
+/** Quantize a noise field into discrete plateau levels (0..thresholds.len). */
+function quantizeElevation(ctx: Ctx, noise: (x: number, y: number) => number, thresholds: readonly number[]): void {
+  const { w, h } = ctx;
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const v = noise(x, y);
+      let lvl = 0;
+      for (const t of thresholds) if (v > t) lvl++;
+      ctx.elev[y * w + x] = lvl;
+    }
+  }
+}
+
+/** 3×3 majority filter: removes speckles so plateaus form coherent regions. */
+function majoritySmooth(ctx: Ctx, passes: number): void {
+  const { w, h } = ctx;
+  for (let p = 0; p < passes; p++) {
+    const src = ctx.elev.slice();
+    for (let y = 1; y < h - 1; y++) {
+      for (let x = 1; x < w - 1; x++) {
+        const counts = [0, 0, 0, 0, 0, 0, 0, 0];
+        for (let dy = -1; dy <= 1; dy++) {
+          for (let dx = -1; dx <= 1; dx++) counts[src[(y + dy) * w + x + dx]]++;
+        }
+        let best = src[y * w + x];
+        for (let l = 0; l < 8; l++) if (counts[l] > counts[best]) best = l;
+        ctx.elev[y * w + x] = best;
+      }
+    }
+  }
+}
+
+/** Force a disc to one elevation level (boss plateaus, mesas). */
+function stampPlateau(ctx: Ctx, cx: number, cy: number, r: number, level: number): void {
+  const { w, h } = ctx;
+  for (let y = Math.max(0, Math.floor(cy - r)); y <= Math.min(h - 1, Math.ceil(cy + r)); y++) {
+    for (let x = Math.max(0, Math.floor(cx - r)); x <= Math.min(w - 1, Math.ceil(cx + r)); x++) {
+      const dx = x + 0.5 - cx;
+      const dy = y + 0.5 - cy;
+      if (dx * dx + dy * dy <= r * r) ctx.elev[y * w + x] = level;
+    }
+  }
+}
+
+interface CliffPair {
+  lo: number;
+  hi: number;
+}
+
+/**
+ * Every adjacent (4-neighborhood) pair with an elevation difference becomes a
+ * cliff: BOTH rim tiles go unwalkable. Movement between levels then only
+ * exists where ramps are carved (or the connectivity carver cuts a stair).
+ * Returns the boundary pairs for ramp-site selection.
+ */
+function cliffPass(ctx: Ctx): CliffPair[] {
+  const { w, h } = ctx;
+  const pairs: CliffPair[] = [];
+  for (let y = 2; y < h - 2; y++) {
+    for (let x = 2; x < w - 2; x++) {
+      const i = y * w + x;
+      for (const n of [x < w - 3 ? i + 1 : -1, y < h - 3 ? i + w : -1]) {
+        if (n < 0) continue;
+        const d = ctx.elev[i] - ctx.elev[n];
+        if (d === 0) continue;
+        pairs.push(d < 0 ? { lo: i, hi: n } : { lo: n, hi: i });
+      }
+    }
+  }
+  for (const p of pairs) {
+    ctx.walk[p.lo] = 0;
+    ctx.walk[p.hi] = 0;
+  }
+  return pairs;
+}
+
+/**
+ * Cut a 3-wide, 6-long ramp across a cliff boundary: elevation is linearly
+ * stair-stepped from the low side to the high side (≤ 1 per tile) and
+ * walkability restored, creating a deliberate passage.
+ */
+function carveRampAt(ctx: Ctx, pair: CliffPair): void {
+  const { w, h } = ctx;
+  const lx = pair.lo % w;
+  const ly = (pair.lo / w) | 0;
+  const dx = (pair.hi % w) - lx;
+  const dy = ((pair.hi / w) | 0) - ly;
+  const e0 = ctx.elev[pair.lo];
+  const e1 = ctx.elev[pair.hi];
+  for (let t = -2; t <= 3; t++) {
+    const lvl = Math.round(e0 + ((e1 - e0) * (t + 2)) / 5);
+    for (let s = -1; s <= 1; s++) {
+      const x = lx + t * dx + s * dy;
+      const y = ly + t * dy + s * dx;
+      if (x < 2 || y < 2 || x >= w - 2 || y >= h - 2) continue;
+      const i = y * w + x;
+      if (ctx.noCarve[i]) continue;
+      const tk = ctx.tiles[i];
+      if (tk === TileKind.WATER || tk === TileKind.LAVA) continue;
+      ctx.elev[i] = lvl;
+      ctx.walk[i] = 1;
+    }
+  }
+}
+
+/** Carve up to `count` ramps at rng-picked cliff pairs, spread ≥ 10 apart. */
+function carveRamps(ctx: Ctx, pairs: CliffPair[], count: number, avoid: readonly Circle[]): void {
+  if (pairs.length === 0) return;
+  const placed: Pt[] = [];
+  for (let k = 0; k < count; k++) {
+    let site: CliffPair | null = null;
+    for (let attempt = 0; attempt < 60 && !site; attempt++) {
+      const p = pairs[ctx.rng.int(pairs.length)];
+      const x = p.lo % ctx.w;
+      const y = (p.lo / ctx.w) | 0;
+      if (inClear(avoid, x + 0.5, y + 0.5)) continue;
+      let spread = true;
+      for (const q of placed) {
+        if (Math.hypot(q.x - x, q.y - y) < 10) spread = false;
+      }
+      if (spread) site = p;
+    }
+    if (!site) continue;
+    carveRampAt(ctx, site);
+    placed.push({ x: site.lo % ctx.w, y: (site.lo / ctx.w) | 0 });
+  }
+}
+
+/** Deterministically ramp the cliff pair closest to a ring around (cx, cy). */
+function carveRampNear(ctx: Ctx, pairs: CliffPair[], cx: number, cy: number, ringR: number): void {
+  let best: CliffPair | null = null;
+  let bestScore = Infinity;
+  for (const p of pairs) {
+    const x = (p.lo % ctx.w) + 0.5;
+    const y = ((p.lo / ctx.w) | 0) + 0.5;
+    const score = Math.abs(Math.hypot(x - cx, y - cy) - ringR);
+    if (score < bestScore) {
+      bestScore = score;
+      best = p;
+    }
+  }
+  if (best && bestScore < 4) carveRampAt(ctx, best);
+}
+
+/**
+ * Final safety net (runs AFTER the connectivity carver): wherever two
+ * adjacent WALKABLE tiles differ by ≥ 2 steps, lower the higher one until the
+ * whole map satisfies |Δelev| ≤ 1 between adjacent walkable tiles. Carved
+ * paths through plateau rims naturally become stair ramps.
+ */
+function enforceElevationInvariant(ctx: Ctx): void {
+  const { w, h, walk, elev } = ctx;
+  let changed = true;
+  while (changed) {
+    changed = false;
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        const i = y * w + x;
+        if (walk[i] !== 1) continue;
+        for (const n of [x < w - 1 ? i + 1 : -1, y < h - 1 ? i + w : -1]) {
+          if (n < 0 || walk[n] !== 1) continue;
+          const d = elev[i] - elev[n];
+          if (d >= 2) {
+            elev[i] = elev[n] + 1;
+            changed = true;
+          } else if (d <= -2) {
+            elev[n] = elev[i] + 1;
+            changed = true;
+          }
+        }
+      }
+    }
+  }
+}
+
+// ── Winding impassable barriers (rivers / crevasses / lava channels) ────────
+
+interface BarrierOpts {
+  vertical: boolean;
+  /** Barrier fill (WATER or LAVA — unwalkable). */
+  tile: TileKindValue;
+  width: number;
+  /** Walkable crossing tile painted in the gaps (ford/ice bridge/basalt). */
+  gapTile: TileKindValue;
+  /** Crossing windows as fractions along the main axis (~3-4 tiles each). */
+  gaps: readonly number[];
+  /** Start band on the cross axis, as fractions (default mid-map). */
+  band?: readonly [number, number];
+}
+
+/** Random-walk barrier spanning the full main axis, with crossing gaps. */
+function carveBarrier(ctx: Ctx, o: BarrierOpts): void {
+  const { rng, w, h } = ctx;
+  const mainMax = o.vertical ? h : w;
+  const crossMax = o.vertical ? w : h;
+  const [b0, b1] = o.band ?? [0.35, 0.65];
+  let cross = Math.floor(crossMax * (b0 + rng.next() * (b1 - b0)));
+  for (let m = 2; m < mainMax - 2; m++) {
+    cross = Math.max(4, Math.min(crossMax - 5 - o.width, cross + rng.int(3) - 1));
+    let inGap = false;
+    for (const g of o.gaps) {
+      if (Math.abs(m - g * mainMax) < 1.5) inGap = true;
+    }
+    for (let d = 0; d < o.width; d++) {
+      const x = o.vertical ? cross + d : m;
+      const y = o.vertical ? m : cross + d;
+      const i = y * w + x;
+      if (ctx.noCarve[i]) continue;
+      if (inGap) {
+        ctx.tiles[i] = o.gapTile;
+        ctx.walk[i] = 1;
+      } else {
+        ctx.tiles[i] = o.tile;
+        ctx.walk[i] = 0;
+      }
+    }
+  }
+}
+
+/**
+ * Random-walk RIDGE barrier: a 2-wide line raised to `level`. After the cliff
+ * pass its rims become unwalkable canyon walls / icefalls; the gap windows
+ * leave the ground untouched, forming natural passes.
+ */
+function carveRidgeBarrier(
+  ctx: Ctx,
+  vertical: boolean,
+  level: number,
+  gaps: readonly number[],
+  band: readonly [number, number]
+): void {
+  const { rng, w, h } = ctx;
+  const mainMax = vertical ? h : w;
+  const crossMax = vertical ? w : h;
+  let cross = Math.floor(crossMax * (band[0] + rng.next() * (band[1] - band[0])));
+  for (let m = 2; m < mainMax - 2; m++) {
+    cross = Math.max(4, Math.min(crossMax - 7, cross + rng.int(3) - 1));
+    let inGap = false;
+    for (const g of gaps) {
+      if (Math.abs(m - g * mainMax) < 2.5) inGap = true;
+    }
+    if (inGap) continue;
+    for (let d = 0; d < 2; d++) {
+      const x = vertical ? cross + d : m;
+      const y = vertical ? m : cross + d;
+      const i = y * w + x;
+      if (ctx.noCarve[i]) continue;
+      if (ctx.tiles[i] === TileKind.WATER || ctx.tiles[i] === TileKind.LAVA) continue;
+      ctx.elev[i] = level;
+    }
+  }
 }
 
 // ── Placement helpers ───────────────────────────────────────────────────────
@@ -343,7 +567,9 @@ function placeNodes(
     let spot: Pt | null = null;
     for (let attempt = 0; attempt < 80 && !spot; attempt++) {
       const t = candidate(ctx, opts);
-      if (canPlaceAt(ctx, t, clear, SOLID_SPACING)) spot = t;
+      if (!canPlaceAt(ctx, t, clear, SOLID_SPACING)) continue;
+      if (opts.accept && !opts.accept(t.x, t.y)) continue;
+      spot = t;
     }
     if (!spot) spot = fallbackTile(ctx, clear, 1.0);
     if (!spot) continue;
@@ -360,20 +586,92 @@ function placeNodes(
   }
 }
 
+// ── Regions: label walkable components, distribute content across them ──────
+
+interface Regions {
+  labels: Int32Array;
+  /** Region ids large enough to host content, biggest first. */
+  ids: number[];
+}
+
+function labelRegions(ctx: Ctx, minSize = 40): Regions {
+  const { w, h, walk } = ctx;
+  const labels = new Int32Array(w * h).fill(-1);
+  const queue = new Int32Array(w * h);
+  const sizes: number[] = [];
+  for (let start = 0; start < walk.length; start++) {
+    if (walk[start] !== 1 || labels[start] !== -1) continue;
+    const id = sizes.length;
+    let head = 0;
+    let tail = 0;
+    queue[tail++] = start;
+    labels[start] = id;
+    let size = 0;
+    while (head < tail) {
+      const i = queue[head++];
+      size++;
+      const x = i % w;
+      const y = (i / w) | 0;
+      for (const n of [x > 0 ? i - 1 : -1, x < w - 1 ? i + 1 : -1, y > 0 ? i - w : -1, y < h - 1 ? i + w : -1]) {
+        if (n >= 0 && walk[n] === 1 && labels[n] === -1) {
+          labels[n] = id;
+          queue[tail++] = n;
+        }
+      }
+    }
+    sizes.push(size);
+  }
+  const ids = sizes
+    .map((s, id) => ({ s, id }))
+    .filter((r) => r.s >= minSize)
+    .sort((a, b) => b.s - a.s)
+    .map((r) => r.id);
+  return { labels, ids: ids.length > 0 ? ids : [0] };
+}
+
+/** Round-robin nodes across regions so every separated area pays out. */
+function distributeNodes(
+  ctx: Ctx,
+  kind: NodeKindValue,
+  count: number,
+  clear: readonly Circle[],
+  regions: Regions
+): void {
+  for (let i = 0; i < count; i++) {
+    const r = regions.ids[i % regions.ids.length];
+    placeNodes(ctx, kind, 1, clear, {
+      accept: (x, y) => regions.labels[y * ctx.w + x] === r,
+    });
+  }
+}
+
 /** [a,a,b,b,c] for 5 zones, [a,a,b,b,c,c] for 6 — mix per MAP_TABLE.enemies. */
 function mixKinds(def: MapDef, count: number): EnemyKindIdValue[] {
   const [a, b, c] = def.enemies;
   return [a, a, b, b, c, c].slice(0, count);
 }
 
-function placeSpawners(ctx: Ctx, kinds: readonly EnemyKindIdValue[], clear: readonly Circle[]): SpawnerZone[] {
+function placeSpawners(
+  ctx: Ctx,
+  kinds: readonly EnemyKindIdValue[],
+  clear: readonly Circle[],
+  regions?: Regions
+): SpawnerZone[] {
   const zones: SpawnerZone[] = [];
-  for (const kind of kinds) {
+  const tiers: [number, boolean][] = [
+    [16, true],
+    [11, true],
+    [7, false],
+  ];
+  for (let zi = 0; zi < kinds.length; zi++) {
+    const kind = kinds[zi];
+    const region = regions ? regions.ids[zi % regions.ids.length] : -1;
     let spot: Pt | null = null;
-    for (const minDist of [16, 11, 7]) {
+    for (const [minDist, useRegion] of tiers) {
       for (let attempt = 0; attempt < 80 && !spot; attempt++) {
         const t = candidate(ctx, {});
         if (!canPlaceAt(ctx, t, clear, 1.0)) continue;
+        if (useRegion && region >= 0 && regions && regions.labels[t.y * ctx.w + t.x] !== region) continue;
         let spread = true;
         for (const z of zones) {
           const dx = z.x - (t.x + 0.5);
@@ -418,6 +716,28 @@ function placeContainers(ctx: Ctx, clear: readonly Circle[], bossArena: Pt): voi
   }
   placeDecorExact(ctx, DecorKind.CHEST, 3 + ctx.rng.int(3), clear);
   placeDecorExact(ctx, DecorKind.CRATE, 6, clear);
+}
+
+/** Woods: contiguous tree-wall lines — soft barriers that dress the map. */
+function thicketWalls(ctx: Ctx, walls: number, clear: readonly Circle[]): void {
+  const { rng, w, h } = ctx;
+  for (let k = 0; k < walls; k++) {
+    const x0 = 6 + rng.int(w - 12);
+    const y0 = 6 + rng.int(h - 12);
+    const a = rng.next() * Math.PI * 2;
+    const dx = Math.cos(a);
+    const dy = Math.sin(a);
+    const len = 8 + rng.int(7);
+    for (let t = 0; t < len; t++) {
+      const tx = Math.round(x0 + dx * t);
+      const ty = Math.round(y0 + dy * t);
+      if (tx < 3 || ty < 3 || tx >= w - 3 || ty >= h - 3) break;
+      if (ctx.walk[ty * w + tx] !== 1) continue;
+      if (inClear(clear, tx + 0.5, ty + 0.5)) continue;
+      if (!spacingOk(ctx, tx + 0.5, ty + 0.5, 0.95)) continue;
+      addDecor(ctx, THICKET_KINDS[rng.int(THICKET_KINDS.length)], tx, ty);
+    }
+  }
 }
 
 // ── Connectivity ────────────────────────────────────────────────────────────
@@ -512,7 +832,9 @@ function ensureConnectivity(
   }
 }
 
-// ── BASE: Crash Site (48×48 meadow, river, the wrecked Prométheus) ──────────
+// ── BASE: Crash Site (48×48 valley meadow, river terrace, raised rim) ───────
+
+const BASE_MEADOW_LEVEL = 1;
 
 function genBase(ctx: Ctx): MapData {
   const { rng, w, h } = ctx;
@@ -526,8 +848,10 @@ function genBase(ctx: Ctx): MapData {
 
   // River along the east edge — unwalkable, with a dirt bank path beside it.
   const riverNoise = makeNoise(rng, 9, 9);
+  const bankAt: number[] = [];
   for (let y = 0; y < h; y++) {
     const bank = w - 7 + Math.round(riverNoise(0, y) * 3);
+    bankAt.push(bank);
     for (let x = bank; x < w; x++) {
       const i = y * w + x;
       ctx.tiles[i] = TileKind.WATER;
@@ -536,6 +860,20 @@ function genBase(ctx: Ctx): MapData {
     }
     const bi = y * w + bank - 1;
     if (ctx.walk[bi] === 1) ctx.tiles[bi] = TileKind.DIRT;
+  }
+
+  // Valley profile: meadow plateau (1), low river terrace (0) along the bank,
+  // raised rim (2) hugging the west/north/south edges. Bands always step by
+  // exactly 1 so the whole map stays gently walkable; buildable ground is
+  // restricted to the flat meadow level below.
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const bank = bankAt[y];
+      let lvl = BASE_MEADOW_LEVEL;
+      if (x >= bank - 3) lvl = 0;
+      else if ((x <= 6 || y <= 6 || y >= h - 7) && x < bank - 7) lvl = 2;
+      ctx.elev[y * w + x] = lvl;
+    }
   }
 
   // The Prométheus wreck: 6×4 footprint, center-west, hard-blocked.
@@ -589,6 +927,7 @@ function genBase(ctx: Ctx): MapData {
   scatterDecor(ctx, BASE_DECOR, 80, clear);
 
   ensureConnectivity(ctx, playerSpawn, [waystone, ...ctx.nodes], TileKind.DIRT);
+  enforceElevationInvariant(ctx);
 
   return {
     id: ctx.def.id,
@@ -596,7 +935,7 @@ function genBase(ctx: Ctx): MapData {
     height: h,
     tiles: ctx.tiles,
     walkability: ctx.walk,
-    elevation: new Uint8Array(ctx.w * ctx.h),
+    elevation: ctx.elev,
     buildable: computeBuildable(ctx, wreck, waystone, playerSpawn),
     decorations: ctx.decorations,
     nodes: ctx.nodes,
@@ -607,11 +946,17 @@ function genBase(ctx: Ctx): MapData {
   };
 }
 
-/** Generous meadow, minus river margin / wreck+margin / waystone+spawn / props. */
+/**
+ * Generous meadow, minus river margin / wreck+margin / waystone+spawn /
+ * props. Restricted to the flat meadow elevation so buildings never straddle
+ * a terrace step.
+ */
 function computeBuildable(ctx: Ctx, wreck: Pt, waystone: Pt, spawn: Pt): Uint8Array {
   const { w, h } = ctx;
   const b = new Uint8Array(w * h);
-  for (let i = 0; i < b.length; i++) b[i] = ctx.walk[i];
+  for (let i = 0; i < b.length; i++) {
+    b[i] = ctx.walk[i] === 1 && ctx.elev[i] === BASE_MEADOW_LEVEL ? 1 : 0;
+  }
   for (let y = 1; y < h - 1; y++) {
     for (let x = 1; x < w - 1; x++) {
       if (ctx.tiles[y * w + x] !== TileKind.WATER) continue;
@@ -651,10 +996,21 @@ interface WildFrame {
   spawnerClear: Circle[];
 }
 
+/** Default boss-arena anchor: far NE corner (spawn is SW). */
+function arenaAnchor(ctx: Ctx): Pt {
+  return { x: ctx.w - 11.5, y: 10.5 };
+}
+
 /** Waystone + spawn near the SW edge; boss arena in the far NE corner. */
-function wildFrame(ctx: Ctx, groundTile: TileKindValue, arenaTile: TileKindValue, arenaR: number): WildFrame {
-  const { w, h } = ctx;
-  const bossArena = { x: w - 11.5, y: 10.5 };
+function wildFrame(
+  ctx: Ctx,
+  groundTile: TileKindValue,
+  arenaTile: TileKindValue,
+  arenaR: number,
+  arena?: Pt
+): WildFrame {
+  const { h } = ctx;
+  const bossArena = arena ?? arenaAnchor(ctx);
   clearCircle(ctx, bossArena.x, bossArena.y, arenaR, arenaTile);
   const playerSpawn = { x: 7.5, y: h - 7.5 };
   const waystone = { x: 10.5, y: h - 10.5 };
@@ -685,13 +1041,14 @@ function finishWild(ctx: Ctx, frame: WildFrame, spawners: SpawnerZone[], carveTi
     [frame.waystone, frame.bossArena, ...ctx.nodes, ...spawners],
     carveTile
   );
+  enforceElevationInvariant(ctx);
   return {
     id: ctx.def.id,
     width: ctx.w,
     height: ctx.h,
     tiles: ctx.tiles,
     walkability: ctx.walk,
-    elevation: new Uint8Array(ctx.w * ctx.h),
+    elevation: ctx.elev,
     decorations: ctx.decorations,
     nodes: ctx.nodes,
     spawners,
@@ -701,7 +1058,7 @@ function finishWild(ctx: Ctx, frame: WildFrame, spawners: SpawnerZone[], carveTi
   };
 }
 
-// ── WOODS: Greenwood (dense forest, glades, small lake) ─────────────────────
+// ── WOODS: Greenwood (river arms, heartwood plateau, thicket walls) ─────────
 
 function genWoods(ctx: Ctx): MapData {
   const { rng, w, h } = ctx;
@@ -713,21 +1070,45 @@ function genWoods(ctx: Ctx): MapData {
   }
   markBorder(ctx, TileKind.FOREST_FLOOR);
 
+  // Plateaus: quantized hills + the raised heartwood plateau + boss plateau.
+  const arena = arenaAnchor(ctx);
+  quantizeElevation(ctx, fractalNoise(rng, 21, 7), [0.58, 0.76]);
+  majoritySmooth(ctx, 2);
+  const heart = { x: w / 2 - 2 + rng.int(5), y: Math.floor(h * 0.4) + rng.int(5) };
+  stampPlateau(ctx, heart.x, heart.y, 9 + rng.next() * 2, 2);
+  stampPlateau(ctx, arena.x, arena.y, 7.5, 2);
+
+  // River arms split the map; fords are the only natural crossings.
+  carveBarrier(ctx, {
+    vertical: true, tile: TileKind.WATER, width: 2, gapTile: TileKind.DIRT,
+    gaps: [0.22, 0.72], band: [0.4, 0.55],
+  });
+  carveBarrier(ctx, {
+    vertical: false, tile: TileKind.WATER, width: 2, gapTile: TileKind.DIRT,
+    gaps: [0.3, 0.8], band: [0.62, 0.72],
+  });
+
   // Small lake somewhere mid-map.
   paintBlob(ctx, 24 + rng.int(24), 22 + rng.int(20), 4.5 + rng.next() * 2, TileKind.WATER, false);
 
+  const pairs = cliffPass(ctx);
+  carveRamps(ctx, pairs, 5, [{ x: arena.x, y: arena.y, r: 12 }]);
+  carveRampNear(ctx, pairs, heart.x, heart.y, 10);
+
   const frame = wildFrame(ctx, TileKind.GRASS, TileKind.GRASS, 5);
-  placeNodes(ctx, NodeKind.TREE, 25, frame.clear);
-  placeNodes(ctx, NodeKind.STONE_ROCK, 10, frame.clear);
-  const spawners = placeSpawners(ctx, mixKinds(ctx.def, 5), frame.spawnerClear);
-  // Dense scatter biased into the deep-forest noise, leaving glades open.
-  scatterDecor(ctx, WOODS_DECOR, 300, frame.clear, {
+  const regions = labelRegions(ctx);
+  distributeNodes(ctx, NodeKind.TREE, 25, frame.clear, regions);
+  distributeNodes(ctx, NodeKind.STONE_ROCK, 10, frame.clear, regions);
+  const spawners = placeSpawners(ctx, mixKinds(ctx.def, 5), frame.spawnerClear, regions);
+  // Tree-wall thickets double as soft barriers, then dense biased scatter.
+  thicketWalls(ctx, 6, frame.clear);
+  scatterDecor(ctx, WOODS_DECOR, 270, frame.clear, {
     accept: (x, y) => forest(x, y) > 0.45 || ctx.rng.next() < 0.25,
   });
   return finishWild(ctx, frame, spawners, TileKind.DIRT);
 }
 
-// ── SNOW: Frostpeak (snowfield, walkable ice sheets, water holes) ───────────
+// ── SNOW: Frostpeak (ridge plateaus, icefall cliffs, crevasse lines) ────────
 
 function genSnow(ctx: Ctx): MapData {
   const { rng, w, h } = ctx;
@@ -749,15 +1130,37 @@ function genSnow(ctx: Ctx): MapData {
   }
   markBorder(ctx, TileKind.SNOW_DARK);
 
+  // Ridge plateaus + an icefall ridge wall + the boss glacier shelf.
+  const arena = arenaAnchor(ctx);
+  quantizeElevation(ctx, fractalNoise(rng, 20, 7), [0.54, 0.72]);
+  majoritySmooth(ctx, 2);
+  carveRidgeBarrier(ctx, false, 2, [0.25, 0.75], [0.3, 0.48]);
+  carveRidgeBarrier(ctx, true, 2, [0.5], [0.55, 0.7]);
+  stampPlateau(ctx, arena.x, arena.y, 8, 2);
+
+  // Crevasse lines: open water cracks in the ice, bridged by ice spans.
+  carveBarrier(ctx, {
+    vertical: true, tile: TileKind.WATER, width: 2, gapTile: TileKind.ICE,
+    gaps: [0.72], band: [0.38, 0.52],
+  });
+  carveBarrier(ctx, {
+    vertical: false, tile: TileKind.WATER, width: 2, gapTile: TileKind.ICE,
+    gaps: [0.3], band: [0.52, 0.68],
+  });
+
+  const pairs = cliffPass(ctx);
+  carveRamps(ctx, pairs, 5, [{ x: arena.x, y: arena.y, r: 12 }]);
+
   const frame = wildFrame(ctx, TileKind.SNOW, TileKind.STONE_GROUND, 5.5); // far-corner plateau
-  placeNodes(ctx, NodeKind.IRON_VEIN, 18, frame.clear);
-  placeNodes(ctx, NodeKind.CRYSTAL_SPIRE, 10, frame.clear);
-  const spawners = placeSpawners(ctx, mixKinds(ctx.def, 5), frame.spawnerClear);
+  const regions = labelRegions(ctx);
+  distributeNodes(ctx, NodeKind.IRON_VEIN, 18, frame.clear, regions);
+  distributeNodes(ctx, NodeKind.CRYSTAL_SPIRE, 10, frame.clear, regions);
+  const spawners = placeSpawners(ctx, mixKinds(ctx.def, 5), frame.spawnerClear, regions);
   scatterDecor(ctx, SNOW_DECOR, 250, frame.clear);
   return finishWild(ctx, frame, spawners, TileKind.ICE);
 }
 
-// ── DESERT: Sunscorch (dune banding, ruins of an older dynasty) ─────────────
+// ── DESERT: Sunscorch (dune ridges, mesa ruins of an older dynasty) ─────────
 
 function genDesert(ctx: Ctx): MapData {
   const { rng, w, h } = ctx;
@@ -770,7 +1173,15 @@ function genDesert(ctx: Ctx): MapData {
   }
   markBorder(ctx, TileKind.SAND_DARK);
 
-  // Ruin clusters: stone-floor blobs; cluster 0 is the far-NE boss ruin.
+  // Steep dune ridges: stretched noise quantized into long elevation walls,
+  // plus two deliberate canyon-wall ridge lines with passes.
+  quantizeElevation(ctx, makeNoise(rng, 34, 11), [0.55, 0.78]);
+  majoritySmooth(ctx, 1);
+  carveRidgeBarrier(ctx, true, 2, [0.3, 0.8], [0.3, 0.45]);
+  carveRidgeBarrier(ctx, false, 2, [0.2, 0.65], [0.45, 0.6]);
+
+  // Ruin clusters: stone-floor blobs raised into mesas; cluster 0 is the
+  // far-NE boss ruin.
   const ruinCenters: Pt[] = [{ x: w - 14 + rng.int(5), y: 10 + rng.int(5) }];
   for (let c = 1; c < 4; c++) {
     let center: Pt = { x: 8 + rng.int(w - 16), y: 8 + rng.int(h - 16) };
@@ -784,21 +1195,27 @@ function genDesert(ctx: Ctx): MapData {
     }
     ruinCenters.push(center);
   }
-  for (const rc of ruinCenters) {
+  for (let c = 0; c < ruinCenters.length; c++) {
+    const rc = ruinCenters[c];
     paintBlob(ctx, rc.x, rc.y, 4.5 + rng.next() * 1.5, TileKind.STONE_GROUND, true);
+    stampPlateau(ctx, rc.x, rc.y, c === 0 ? 6.5 : 5.5, 2);
   }
 
-  // Boss arena sits inside the far ruin cluster.
   const c0 = ruinCenters[0];
-  const frame = wildFrame(ctx, TileKind.SAND, TileKind.STONE_GROUND, 4);
-  frame.bossArena = { x: c0.x + 0.5, y: c0.y + 0.5 };
-  frame.clear[2] = { x: frame.bossArena.x, y: frame.bossArena.y, r: 4.5 };
-  frame.spawnerClear[2] = { x: frame.bossArena.x, y: frame.bossArena.y, r: 10 };
-  clearCircle(ctx, frame.bossArena.x, frame.bossArena.y, 4, TileKind.STONE_GROUND);
+  const arenaPos = { x: c0.x + 0.5, y: c0.y + 0.5 };
 
-  placeNodes(ctx, NodeKind.SULFUR_VENT, 16, frame.clear);
-  placeNodes(ctx, NodeKind.GOLD_DEPOSIT, 10, frame.clear);
-  const spawners = placeSpawners(ctx, mixKinds(ctx.def, 5), frame.spawnerClear);
+  const pairs = cliffPass(ctx);
+  carveRamps(ctx, pairs, 6, [{ x: arenaPos.x, y: arenaPos.y, r: 10 }]);
+  // Every outlying mesa gets one deliberate ramp onto its top.
+  for (let c = 1; c < ruinCenters.length; c++) {
+    carveRampNear(ctx, pairs, ruinCenters[c].x, ruinCenters[c].y, 5.5);
+  }
+
+  const frame = wildFrame(ctx, TileKind.SAND, TileKind.STONE_GROUND, 4, arenaPos);
+  const regions = labelRegions(ctx);
+  distributeNodes(ctx, NodeKind.SULFUR_VENT, 16, frame.clear, regions);
+  distributeNodes(ctx, NodeKind.GOLD_DEPOSIT, 10, frame.clear, regions);
+  const spawners = placeSpawners(ctx, mixKinds(ctx.def, 5), frame.spawnerClear, regions);
 
   // Clustered ruins decor: pillars + walls around each cluster center; the
   // boss cluster gets its ring outside the cleared arena.
@@ -817,44 +1234,7 @@ function genDesert(ctx: Ctx): MapData {
   return finishWild(ctx, frame, spawners, TileKind.STONE_GROUND);
 }
 
-// ── LAVA: Cinderdeep (ash waste, lava channels, basalt bridges) ─────────────
-
-function carveLavaChannel(ctx: Ctx, vertical: boolean): Pt[] {
-  const { rng, w, h } = ctx;
-  const path: Pt[] = [];
-  const mainMax = vertical ? h : w;
-  const crossMax = vertical ? w : h;
-  let cross = Math.floor(crossMax * (0.35 + rng.next() * 0.3));
-  for (let m = 2; m < mainMax - 2; m++) {
-    cross = Math.max(4, Math.min(crossMax - 5, cross + rng.int(3) - 1));
-    const x = vertical ? cross : m;
-    const y = vertical ? m : cross;
-    path.push({ x, y });
-    for (let d = 0; d < 2; d++) {
-      const tx = vertical ? x + d : x;
-      const ty = vertical ? y : y + d;
-      const i = ty * w + tx;
-      ctx.tiles[i] = TileKind.LAVA;
-      ctx.walk[i] = 0;
-    }
-  }
-  return path;
-}
-
-function stampBridge(ctx: Ctx, at: Pt): void {
-  for (let dy = -1; dy <= 2; dy++) {
-    for (let dx = -1; dx <= 2; dx++) {
-      const x = at.x + dx;
-      const y = at.y + dy;
-      if (x < 2 || y < 2 || x >= ctx.w - 2 || y >= ctx.h - 2) continue;
-      const i = y * ctx.w + x;
-      if (ctx.tiles[i] === TileKind.LAVA) {
-        ctx.tiles[i] = TileKind.BASALT;
-        ctx.walk[i] = 1;
-      }
-    }
-  }
-}
+// ── LAVA: Cinderdeep (wide lava channels, basalt terraces, drake roost) ─────
 
 function genLava(ctx: Ctx): MapData {
   const { rng, w, h } = ctx;
@@ -868,23 +1248,36 @@ function genLava(ctx: Ctx): MapData {
   }
   markBorder(ctx, TileKind.LAVA); // lava moat
 
-  // Two winding channels (N–S and W–E) crossed by basalt bridges, + pools.
-  const chanV = carveLavaChannel(ctx, true);
-  const chanH = carveLavaChannel(ctx, false);
-  for (const path of [chanV, chanH]) {
-    stampBridge(ctx, path[Math.floor(path.length / 3)]);
-    stampBridge(ctx, path[Math.floor((2 * path.length) / 3)]);
-  }
+  // Basalt terraces + the drake's scorched roost plateau.
+  const arena = arenaAnchor(ctx);
+  quantizeElevation(ctx, fractalNoise(rng, 19, 7), [0.55, 0.72]);
+  majoritySmooth(ctx, 2);
+  stampPlateau(ctx, arena.x, arena.y, 7.5, 2);
+
+  // Two wide lava channels (real barriers) crossed only at basalt bridges.
+  carveBarrier(ctx, {
+    vertical: true, tile: TileKind.LAVA, width: 3, gapTile: TileKind.BASALT,
+    gaps: [0.28, 0.75], band: [0.38, 0.58],
+  });
+  carveBarrier(ctx, {
+    vertical: false, tile: TileKind.LAVA, width: 3, gapTile: TileKind.BASALT,
+    gaps: [0.22, 0.68], band: [0.42, 0.62],
+  });
+
+  // Scattered lava pools away from the spawn corner and the roost.
   for (let p = 0; p < 4; p++) {
     for (let attempt = 0; attempt < 30; attempt++) {
       const cx = 6 + rng.int(w - 12);
       const cy = 6 + rng.int(h - 12);
       if (Math.hypot(cx - 7.5, cy - (h - 7.5)) < 16) continue;
-      if (Math.hypot(cx - (w - 11.5), cy - 10.5) < 12) continue;
+      if (Math.hypot(cx - arena.x, cy - arena.y) < 12) continue;
       paintBlob(ctx, cx, cy, 2 + rng.next() * 1.5, TileKind.LAVA, false);
       break;
     }
   }
+
+  const pairs = cliffPass(ctx);
+  carveRamps(ctx, pairs, 5, [{ x: arena.x, y: arena.y, r: 12 }]);
 
   const frame = wildFrame(ctx, TileKind.ASH, TileKind.SCORCHED, 5);
 
@@ -899,8 +1292,9 @@ function genLava(ctx: Ctx): MapData {
     addDecor(ctx, DecorKind.LAVA_ROCK, tx, ty);
   }
 
-  placeNodes(ctx, NodeKind.OBSIDIAN_SHARD, 20, frame.clear);
-  const spawners = placeSpawners(ctx, mixKinds(ctx.def, 6), frame.spawnerClear);
+  const regions = labelRegions(ctx);
+  distributeNodes(ctx, NodeKind.OBSIDIAN_SHARD, 20, frame.clear, regions);
+  const spawners = placeSpawners(ctx, mixKinds(ctx.def, 6), frame.spawnerClear, regions);
   scatterDecor(ctx, LAVA_DECOR, 200, frame.clear);
   return finishWild(ctx, frame, spawners, TileKind.BASALT);
 }

@@ -1,6 +1,16 @@
 import { describe, expect, it } from 'vitest';
-import { DecorKind, MapId, type MapIdValue } from '../ids';
-import { DECOR_BLOCKS, MAP_TABLE } from './map-defs';
+import { DecorKind, MapId, NodeKind, type MapIdValue, type NodeKindValue } from '../ids';
+import {
+  BASE_DECOR,
+  DECOR_BLOCKS,
+  DESERT_DECOR,
+  LAVA_DECOR,
+  MAP_TABLE,
+  NODE_MAX_HP,
+  SNOW_DECOR,
+  THICKET_KINDS,
+  WOODS_DECOR,
+} from './map-defs';
 
 describe('MAP_TABLE', () => {
   it('is indexed by MapIdValue with locked sizes', () => {
@@ -41,6 +51,31 @@ describe('DECOR_BLOCKS', () => {
       DecorKind.CAMPFIRE,
     ]) {
       expect(DECOR_BLOCKS.has(kind)).toBe(false);
+    }
+  });
+});
+
+describe('decor pools', () => {
+  it('settlement props (CAMPFIRE/BANNER/FENCE) live only in the BASE pool', () => {
+    const settlement = [DecorKind.CAMPFIRE, DecorKind.BANNER, DecorKind.FENCE];
+    for (const kind of settlement) expect(BASE_DECOR).toContain(kind);
+    for (const pool of [WOODS_DECOR, SNOW_DECOR, DESERT_DECOR, LAVA_DECOR]) {
+      for (const kind of settlement) expect(pool).not.toContain(kind);
+    }
+  });
+
+  it('thicket kinds are all walkability-blocking trees', () => {
+    expect(THICKET_KINDS.length).toBeGreaterThan(0);
+    for (const kind of THICKET_KINDS) expect(DECOR_BLOCKS.has(kind)).toBe(true);
+  });
+});
+
+describe('NODE_MAX_HP', () => {
+  it('every node kind has positive max hp', () => {
+    const kinds = Object.values(NodeKind) as NodeKindValue[];
+    expect(kinds.length).toBe(8);
+    for (const kind of kinds) {
+      expect(NODE_MAX_HP[kind]).toBeGreaterThan(0);
     }
   });
 });

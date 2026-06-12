@@ -1,10 +1,10 @@
 /**
- * The 5 map defs. Owned by the `sim-mapgen` agent (phase 1) — tune freely,
- * but ids/biomes/enemy assignments are locked by the GDD.
- * Index == MapIdValue.
+ * The 5 map defs + shared map-gen data tables (decor pools, node HP, spacing).
+ * Owned by the `sim-mapgen` agent (phase 1) — tune freely, but ids/biomes/
+ * enemy assignments are locked by the GDD. Index == MapIdValue.
  */
 
-import { DecorKind, EnemyKindId, MapId } from '../ids';
+import { DecorKind, EnemyKindId, MapId, NodeKind, type DecorKindValue, type NodeKindValue } from '../ids';
 import type { MapDef } from '../types';
 
 /**
@@ -94,4 +94,76 @@ export const MAP_TABLE: MapDef[] = [
     boss: EnemyKindId.INFERNAL_DRAKE_BOSS,
     musicTheme: 'lava',
   },
+];
+
+// ── Map-gen tuning tables (consumed by map-gen.ts) ─────────────────────────
+
+export const NODE_MAX_HP: Record<NodeKindValue, number> = {
+  [NodeKind.TREE]: 3,
+  [NodeKind.STONE_ROCK]: 4,
+  [NodeKind.IRON_VEIN]: 4,
+  [NodeKind.CRYSTAL_SPIRE]: 4,
+  [NodeKind.SULFUR_VENT]: 4,
+  [NodeKind.GOLD_DEPOSIT]: 5,
+  [NodeKind.OBSIDIAN_SHARD]: 5,
+  [NodeKind.SCRAP_DEBRIS]: 3,
+};
+
+/** Small ground scatter that may sit closer together than solid props. */
+export const DENSE_DECOR: Set<number> = new Set([
+  DecorKind.FLOWERS,
+  DecorKind.MUSHROOM,
+  DecorKind.BONES,
+]);
+
+export const SOLID_SPACING = 1.5;
+export const DENSE_SPACING = 0.8;
+
+/**
+ * Weighted decor pools (repetition = weight). CAMPFIRE / BANNER / FENCE are
+ * settlement props and live ONLY in the BASE pool — wild maps must never
+ * scatter them (playtest feedback: they read as misplaced on wild maps).
+ * Flowers/mushrooms stay a light garnish in every pool that has them.
+ */
+export const BASE_DECOR: readonly DecorKindValue[] = [
+  DecorKind.OAK, DecorKind.OAK, DecorKind.OAK, DecorKind.OAK,
+  DecorKind.BIRCH, DecorKind.BIRCH, DecorKind.BIRCH,
+  DecorKind.BUSH, DecorKind.BUSH, DecorKind.BUSH,
+  DecorKind.FLOWERS, DecorKind.FLOWERS, DecorKind.FLOWERS, DecorKind.FLOWERS,
+  DecorKind.MUSHROOM, DecorKind.MUSHROOM,
+  DecorKind.FENCE, DecorKind.BANNER, DecorKind.CAMPFIRE,
+];
+export const WOODS_DECOR: readonly DecorKindValue[] = [
+  DecorKind.OAK, DecorKind.OAK, DecorKind.OAK, DecorKind.OAK, DecorKind.OAK,
+  DecorKind.BIRCH, DecorKind.BIRCH, DecorKind.BIRCH,
+  DecorKind.DEAD_TREE, DecorKind.STUMP, DecorKind.LOG,
+  DecorKind.BUSH, DecorKind.BUSH, DecorKind.BUSH,
+  DecorKind.FLOWERS,
+  DecorKind.MUSHROOM, DecorKind.MUSHROOM,
+];
+export const SNOW_DECOR: readonly DecorKindValue[] = [
+  DecorKind.PINE_SNOWY, DecorKind.PINE_SNOWY, DecorKind.PINE_SNOWY,
+  DecorKind.PINE_SNOWY, DecorKind.PINE_SNOWY,
+  DecorKind.ICE_SPIKE, DecorKind.ICE_SPIKE,
+  DecorKind.SNOWDRIFT, DecorKind.SNOWDRIFT, DecorKind.SNOWDRIFT,
+  DecorKind.FROZEN_LOG,
+  DecorKind.ROCK_SMALL, DecorKind.ROCK_SMALL,
+  DecorKind.ROCK_LARGE,
+];
+export const DESERT_DECOR: readonly DecorKindValue[] = [
+  DecorKind.CACTUS, DecorKind.CACTUS, DecorKind.CACTUS, DecorKind.CACTUS,
+  DecorKind.CACTUS_TALL, DecorKind.CACTUS_TALL,
+  DecorKind.PALM, DecorKind.PALM,
+  DecorKind.BONES, DecorKind.BONES, DecorKind.BONES,
+];
+export const LAVA_DECOR: readonly DecorKindValue[] = [
+  DecorKind.LAVA_ROCK, DecorKind.LAVA_ROCK, DecorKind.LAVA_ROCK,
+  DecorKind.VOLCANIC_VENT, DecorKind.VOLCANIC_VENT,
+  DecorKind.CHARRED_TREE, DecorKind.CHARRED_TREE,
+  DecorKind.CRATER, DecorKind.CRATER,
+];
+
+/** Tree kinds used for woods thicket walls (contiguous tree-wall barriers). */
+export const THICKET_KINDS: readonly DecorKindValue[] = [
+  DecorKind.OAK, DecorKind.OAK, DecorKind.DEAD_TREE, DecorKind.BIRCH,
 ];

@@ -429,6 +429,18 @@
 }
 .sf-lock.built { color: var(--gold); font-size: 13px; letter-spacing: 2px; }
 
+.sf-build-empty {
+  border: 1px solid rgba(245, 197, 66, 0.45);
+  border-left: 3px solid var(--gold);
+  background: rgba(245, 197, 66, 0.07);
+  color: var(--gold);
+  font-size: 12px;
+  letter-spacing: 0.5px;
+  padding: 6px 12px;
+  margin-bottom: 10px;
+}
+.sf-build-grid.pulse-open .sf-cost.lack { animation: sfLackPulse 1.15s ease-in-out 2; }
+
 /* ── Shop / market / apothecary ──────────────────────────────────────────── */
 
 .sf-shop-note { font-size: 11px; color: var(--text-dim); font-style: italic; margin-bottom: 9px; }
@@ -564,6 +576,11 @@
 }
 .sf-help-loop { font-size: 13px; color: var(--gold); letter-spacing: 1px; margin-bottom: 12px; text-align: center; }
 .sf-help-tips { margin-top: 12px; font-size: 11.5px; color: var(--text-dim); }
+.sf-howto { display: flex; flex-direction: column; gap: 6px; }
+.sf-howto-row { display: flex; align-items: baseline; gap: 10px; font-size: 11.5px; }
+.sf-howto-q { flex: none; width: 132px; color: var(--gold); letter-spacing: 0.5px; }
+.sf-howto-a { color: var(--text-dim); }
+.sf-howto-a .sf-key { margin: 0 1px; }
 
 /* ── Toasts / ticker / ECHO / banner ─────────────────────────────────────── */
 
@@ -608,6 +625,28 @@
   transition: opacity 0.4s;
 }
 .sf-tick.out { opacity: 0; }
+
+/* FIELD MANUAL guidance cards — amber, deliberately NOT the ECHO cyan voice. */
+.sf-manual-card {
+  background: rgba(20, 14, 4, 0.92);
+  border: 1px solid var(--gold);
+  border-left: 3px solid var(--gold);
+  box-shadow: 0 0 22px rgba(245, 197, 66, 0.18);
+  padding: 8px 12px 9px;
+  width: 380px;
+  animation: sfSlideUp 0.2s ease-out;
+  transition: opacity 0.35s;
+  position: relative;
+}
+.sf-manual-card.out { opacity: 0; }
+.sf-manual-head { font-size: 9.5px; letter-spacing: 2.5px; color: var(--gold); opacity: 0.85; margin-bottom: 3px; }
+.sf-manual-text { display: block; font-size: 12.5px; color: #ffe9b8; }
+.sf-manual-text .sf-key {
+  border-color: rgba(245, 197, 66, 0.55);
+  background: rgba(245, 197, 66, 0.12);
+  color: var(--gold);
+  margin: 0 1px;
+}
 
 .sf-echo-card {
   background: rgba(5, 16, 16, 0.92);
@@ -755,5 +794,9 @@
   100% { opacity: 1; transform: none; }
 }
 @keyframes sfPulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.72; } }
+@keyframes sfLackPulse {
+  0%, 100% { text-shadow: none; transform: none; }
+  50% { text-shadow: 0 0 8px rgba(255, 93, 82, 0.85); transform: translateX(1px); }
+}
 @keyframes sfFadeIn { from { opacity: 0; } to { opacity: 1; } }
 @keyframes sfDrift { from { transform: translate3d(0, 0, 0); } to { transform: translate3d(60px, -40px, 0); } }
