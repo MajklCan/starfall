@@ -500,25 +500,76 @@ describe('BASE — Crash Site', () => {
     expect(water).toBeGreaterThan(80);
   });
 
-  it('scrap debris nodes cluster near the wreck; ship debris decor exists', () => {
+  it('scrap debris nodes cluster near the wreck', () => {
     const wreck = map.wreck as { x: number; y: number };
     const cx = wreck.x + 3;
     const cy = wreck.y + 2;
     for (const n of map.nodes.filter((n) => n.kind === NodeKind.SCRAP_DEBRIS)) {
       expect(Math.hypot(n.x - cx, n.y - cy)).toBeLessThanOrEqual(14);
     }
+  });
+
+  // The crash site is COMPOSED, not scattered: debris hugs the crash trail,
+  // the camp is one cluster, banners mark camp + waystone only.
+  it('ship debris + craters lie along the SE crash trail', () => {
+    const wreck = map.wreck as { x: number; y: number };
+    const stern = { x: wreck.x + 6, y: wreck.y + 3 };
+    const dir = { x: 0.82, y: 0.57 };
+    const distToTrail = (px: number, py: number): number => {
+      const t = Math.max(0, Math.min(17, (px - stern.x) * dir.x + (py - stern.y) * dir.y));
+      return Math.hypot(px - (stern.x + dir.x * t), py - (stern.y + dir.y * t));
+    };
     const debris = map.decorations.filter(
       (d) =>
         d.kind === DecorKind.SHIP_DEBRIS_A ||
         d.kind === DecorKind.SHIP_DEBRIS_B ||
         d.kind === DecorKind.SHIP_DEBRIS_C
     );
-    expect(debris.length).toBeGreaterThanOrEqual(6);
+    expect(debris.length).toBeGreaterThanOrEqual(4);
+    expect(debris.length).toBeLessThanOrEqual(7);
+    for (const d of debris) expect(distToTrail(d.x, d.y)).toBeLessThanOrEqual(4.5);
+    const craters = map.decorations.filter((d) => d.kind === DecorKind.CRATER);
+    expect(craters.length).toBeLessThanOrEqual(2);
+    for (const c of craters) expect(distToTrail(c.x, c.y)).toBeLessThanOrEqual(4.5);
+    // scorched furrow tiles exist along the trail
+    let scorched = 0;
+    for (let i = 0; i < map.tiles.length; i++) {
+      if (map.tiles[i] === TileKind.SCORCHED) scorched++;
+    }
+    expect(scorched).toBeGreaterThan(8);
   });
 
-  it('decor density is meadow-scale', () => {
-    expect(map.decorations.length).toBeGreaterThanOrEqual(70);
-    expect(map.decorations.length).toBeLessThanOrEqual(120);
+  it('camp is one composed cluster; banners only at camp + waystone', () => {
+    const fires = map.decorations.filter((d) => d.kind === DecorKind.CAMPFIRE);
+    expect(fires.length).toBe(1);
+    const fire = fires[0];
+    const near = (kind: number, r: number): number =>
+      map.decorations.filter(
+        (d) => d.kind === kind && Math.hypot(d.x - fire.x, d.y - fire.y) <= r
+      ).length;
+    expect(near(DecorKind.CRATE, 3.5)).toBeGreaterThanOrEqual(1);
+    expect(near(DecorKind.FENCE, 3.5)).toBeGreaterThanOrEqual(2);
+    const banners = map.decorations.filter((d) => d.kind === DecorKind.BANNER);
+    expect(banners.length).toBeLessThanOrEqual(2);
+    expect(banners.length).toBeGreaterThanOrEqual(1);
+    for (const b of banners) {
+      const nearCamp = Math.hypot(b.x - fire.x, b.y - fire.y) <= 5;
+      const nearWaystone = Math.hypot(b.x - map.waystone.x, b.y - map.waystone.y) <= 4;
+      expect(nearCamp || nearWaystone).toBe(true);
+    }
+  });
+
+  it('nature comes in clusters with light garnish, composed-scale density', () => {
+    const trees = map.decorations.filter(
+      (d) => d.kind === DecorKind.OAK || d.kind === DecorKind.BIRCH
+    );
+    expect(trees.length).toBeGreaterThanOrEqual(8);
+    const garnish = map.decorations.filter(
+      (d) => d.kind === DecorKind.FLOWERS || d.kind === DecorKind.BUSH
+    );
+    expect(garnish.length).toBeLessThanOrEqual(26);
+    expect(map.decorations.length).toBeGreaterThanOrEqual(35);
+    expect(map.decorations.length).toBeLessThanOrEqual(100);
   });
 });
 

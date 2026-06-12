@@ -20,8 +20,11 @@ export const ISO = {
   TILE_W: 64,
   /** Iso tile height in pixels. */
   TILE_H: 32,
-  /** Vertical pixels per elevation step (terrain bake). */
-  VPER: 4,
+  /**
+   * Vertical pixels per elevation step. 10 makes a 2-step cliff a 20px wall —
+   * elevation must READ; the kingdoms default (4) was invisibly subtle here.
+   */
+  VPER: 10,
 } as const;
 
 export const RENDER = {

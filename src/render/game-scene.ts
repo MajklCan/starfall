@@ -185,11 +185,26 @@ export class GameScene extends Phaser.Scene {
     else enqueueInput({ kind: 'slash', tx: t.x, ty: t.y });
   }
 
-  /** Pointer → fractional tile coords (camera + world-container aware). */
+  /**
+   * Pointer → fractional tile coords (camera + world-container aware), with
+   * elevation-aware picking: test plateau levels top-down and accept the
+   * first whose terrain actually sits at that level under the cursor —
+   * otherwise aiming on raised ground drifts by elevation × VPER pixels.
+   */
   private pointerTile(pointer?: Phaser.Input.Pointer): { x: number; y: number } {
     const p = pointer ?? this.input.activePointer;
     const wp = p.positionToCamera(this.cameras.main) as Phaser.Math.Vector2;
-    return screenToTile(wp.x - this.worldContainer.x, wp.y - this.worldContainer.y);
+    const sx = wp.x - this.worldContainer.x;
+    const sy = wp.y - this.worldContainer.y;
+    const map = currentMap(this.world);
+    for (let lvl = 3; lvl >= 1; lvl--) {
+      const t = screenToTile(sx, sy + lvl * ISO.VPER);
+      const tx = Math.floor(t.x);
+      const ty = Math.floor(t.y);
+      if (tx < 0 || ty < 0 || tx >= map.width || ty >= map.height) continue;
+      if (map.elevation[ty * map.width + tx] === lvl) return t;
+    }
+    return screenToTile(sx, sy);
   }
 
   /** WASD screen vector → normalized tile-space vector (W = tile (-1,-1)/√2). */

@@ -6,18 +6,19 @@
  * and the generation order is fixed, so the same inputs always yield a
  * deep-equal MapData. Pipeline per wild biome:
  *   terrain noise → 2-tile border ring → quantized ELEVATION plateaus
- *   (discrete levels 0..2, majority-smoothed into coherent regions) → boss
- *   plateau stamp → winding impassable barriers (river arms / crevasses /
- *   lava channels, each with 1-2 crossing gaps) → CLIFF pass (every adjacent
- *   level change becomes a 2-tile unwalkable rim) → deliberate 3-wide RAMP
- *   cuts (elevation stair-stepped so adjacent walkable diffs stay ≤ 1) →
+ *   (discrete levels 0..2, majority-smoothed) → SEALED plateau stamps
+ *   (boss arenas / mesas: level-2 disc + level-0 apron ring) → winding
+ *   impassable barriers (river arms / crevasses / lava channels with crossing
+ *   gaps; ridge barriers with level-0 aprons) → CLIFF pass (WALL model:
+ *   1-step transitions walk freely; ≥2-step boundaries block ONLY the lower
+ *   tile — exactly where the rendered cliff face hangs, so every blocker is
+ *   visible) → deliberate 3-wide RAMP cuts painted with the biome path tile →
  *   spawn/waystone/arena clearings → region labeling → nodes + spawners
- *   distributed round-robin across the separated regions → decoration scatter
- *   (solid props block walkability; woods adds contiguous thicket walls) →
- *   connectivity carve (flood-fill from spawn; carve paths to waystone / boss
- *   arena / nodes / spawners) → elevation-invariant fixpoint (smooths carved
- *   paths into stair ramps; guarantees |Δelev| ≤ 1 between adjacent walkable
- *   tiles) → (BASE only) buildable mask, kept flat at the meadow level.
+ *   distributed across regions → decoration scatter (solid props block
+ *   walkability; woods adds thicket walls) → connectivity carve → elevation
+ *   invariant fixpoint (adjacent walkable |Δelev| ≤ 1) → liquids flattened to
+ *   level 0 (water finds its level; rivers cut gorges) → (BASE only) the
+ *   composed crash-site layout + flat buildable mask.
  */
 
 import { secondsToTicks } from '../config';
@@ -34,7 +35,6 @@ import {
 import { Rng } from './rng';
 import type { Decoration, MapData, MapDef, ResourceNode, SpawnerZone } from './types';
 import {
-  BASE_DECOR,
   DECOR_BLOCKS,
   DENSE_DECOR,
   DENSE_SPACING,
@@ -250,44 +250,103 @@ function stampPlateau(ctx: Ctx, cx: number, cy: number, r: number, level: number
   }
 }
 
+/**
+ * Structural plateau: stamp the disc to `level` AND force a 2-tile apron ring
+ * around it down to `level - 2`. In the wall model 1-step slopes are freely
+ * walkable, so a sealed plateau must present a clean ≥2-step face all the way
+ * around — the apron guarantees it regardless of the surrounding noise hills.
+ * The only ways up are carved ramps.
+ */
+function stampSealedPlateau(ctx: Ctx, cx: number, cy: number, r: number, level: number): void {
+  const { w, h } = ctx;
+  const apron = Math.max(0, level - 2);
+  const rOut = r + 2.2;
+  for (let y = Math.max(0, Math.floor(cy - rOut)); y <= Math.min(h - 1, Math.ceil(cy + rOut)); y++) {
+    for (let x = Math.max(0, Math.floor(cx - rOut)); x <= Math.min(w - 1, Math.ceil(cx + rOut)); x++) {
+      const dx = x + 0.5 - cx;
+      const dy = y + 0.5 - cy;
+      const dSq = dx * dx + dy * dy;
+      if (dSq > rOut * rOut || dSq <= r * r) continue;
+      const i = y * w + x;
+      const tk = ctx.tiles[i];
+      if (tk === TileKind.WATER || tk === TileKind.LAVA) continue;
+      ctx.elev[i] = apron;
+    }
+  }
+  stampPlateau(ctx, cx, cy, r, level);
+}
+
+/** Liquids find their level: WATER/LAVA tiles always sit at elevation 0, so
+ *  rivers cut gorges through plateaus instead of climbing them. */
+function flattenLiquids(ctx: Ctx): void {
+  for (let i = 0; i < ctx.tiles.length; i++) {
+    const t = ctx.tiles[i];
+    if (t === TileKind.WATER || t === TileKind.LAVA) ctx.elev[i] = 0;
+  }
+}
+
 interface CliffPair {
   lo: number;
   hi: number;
 }
 
 /**
- * Every adjacent (4-neighborhood) pair with an elevation difference becomes a
- * cliff: BOTH rim tiles go unwalkable. Movement between levels then only
- * exists where ramps are carved (or the connectivity carver cuts a stair).
- * Returns the boundary pairs for ramp-site selection.
+ * Cliff pass — the WALL model. Gentle 1-step transitions stay freely walkable
+ * (rolling hills, natural slopes). Only adjacent pairs differing by ≥ 2 steps
+ * are true cliffs, and ONLY the LOWER tile blocks: that strip is exactly
+ * where the rendered cliff face hangs, so every collision is a visible wall —
+ * never an invisible rim. Diagonal ≥2 corners are sealed the same way so
+ * nothing slips through a corner. Returns the cliff pairs for ramp carving.
  */
 function cliffPass(ctx: Ctx): CliffPair[] {
   const { w, h } = ctx;
+
+  // Seal level-2+ regions first: with 1-step slopes freely walkable, any
+  // high plateau touching level-1 terrain would leak a stroll-up route.
+  // Dropping those level-1 neighbors to level-2-below turns every structural
+  // plateau boundary into a true wall; level-1 hills elsewhere stay gentle
+  // scenery. Ramps are carved AFTER this pass, so deliberate stairs survive.
+  for (let y = 2; y < h - 2; y++) {
+    for (let x = 2; x < w - 2; x++) {
+      const i = y * w + x;
+      const e = ctx.elev[i];
+      if (e < 2) continue;
+      for (const n of [i - 1, i + 1, i - w, i + w]) {
+        if (ctx.elev[n] === e - 1 && !ctx.noCarve[n]) ctx.elev[n] = e - 2;
+      }
+    }
+  }
+
   const pairs: CliffPair[] = [];
   for (let y = 2; y < h - 2; y++) {
     for (let x = 2; x < w - 2; x++) {
       const i = y * w + x;
-      for (const n of [x < w - 3 ? i + 1 : -1, y < h - 3 ? i + w : -1]) {
+      const neighbors = [
+        x < w - 3 ? i + 1 : -1,
+        y < h - 3 ? i + w : -1,
+        x < w - 3 && y < h - 3 ? i + w + 1 : -1,
+        x > 2 && y < h - 3 ? i + w - 1 : -1,
+      ];
+      for (const n of neighbors) {
         if (n < 0) continue;
         const d = ctx.elev[i] - ctx.elev[n];
-        if (d === 0) continue;
-        pairs.push(d < 0 ? { lo: i, hi: n } : { lo: n, hi: i });
+        if (d > -2 && d < 2) continue;
+        const pair = d < 0 ? { lo: i, hi: n } : { lo: n, hi: i };
+        ctx.walk[pair.lo] = 0;
+        pairs.push(pair);
       }
     }
-  }
-  for (const p of pairs) {
-    ctx.walk[p.lo] = 0;
-    ctx.walk[p.hi] = 0;
   }
   return pairs;
 }
 
 /**
  * Cut a 3-wide, 6-long ramp across a cliff boundary: elevation is linearly
- * stair-stepped from the low side to the high side (≤ 1 per tile) and
- * walkability restored, creating a deliberate passage.
+ * stair-stepped from the low side to the high side (≤ 1 per tile), walkability
+ * restored, and the tiles painted with the biome's path tile so the passage
+ * is VISIBLE — ramps must read as carved routes, not lucky gaps.
  */
-function carveRampAt(ctx: Ctx, pair: CliffPair): void {
+function carveRampAt(ctx: Ctx, pair: CliffPair, paint?: TileKindValue): void {
   const { w, h } = ctx;
   const lx = pair.lo % w;
   const ly = (pair.lo / w) | 0;
@@ -307,12 +366,19 @@ function carveRampAt(ctx: Ctx, pair: CliffPair): void {
       if (tk === TileKind.WATER || tk === TileKind.LAVA) continue;
       ctx.elev[i] = lvl;
       ctx.walk[i] = 1;
+      if (paint !== undefined) ctx.tiles[i] = paint;
     }
   }
 }
 
 /** Carve up to `count` ramps at rng-picked cliff pairs, spread ≥ 10 apart. */
-function carveRamps(ctx: Ctx, pairs: CliffPair[], count: number, avoid: readonly Circle[]): void {
+function carveRamps(
+  ctx: Ctx,
+  pairs: CliffPair[],
+  count: number,
+  avoid: readonly Circle[],
+  paint?: TileKindValue
+): void {
   if (pairs.length === 0) return;
   const placed: Pt[] = [];
   for (let k = 0; k < count; k++) {
@@ -329,13 +395,20 @@ function carveRamps(ctx: Ctx, pairs: CliffPair[], count: number, avoid: readonly
       if (spread) site = p;
     }
     if (!site) continue;
-    carveRampAt(ctx, site);
+    carveRampAt(ctx, site, paint);
     placed.push({ x: site.lo % ctx.w, y: (site.lo / ctx.w) | 0 });
   }
 }
 
 /** Deterministically ramp the cliff pair closest to a ring around (cx, cy). */
-function carveRampNear(ctx: Ctx, pairs: CliffPair[], cx: number, cy: number, ringR: number): void {
+function carveRampNear(
+  ctx: Ctx,
+  pairs: CliffPair[],
+  cx: number,
+  cy: number,
+  ringR: number,
+  paint?: TileKindValue
+): void {
   let best: CliffPair | null = null;
   let bestScore = Infinity;
   for (const p of pairs) {
@@ -347,7 +420,7 @@ function carveRampNear(ctx: Ctx, pairs: CliffPair[], cx: number, cy: number, rin
       best = p;
     }
   }
-  if (best && bestScore < 4) carveRampAt(ctx, best);
+  if (best && bestScore < 4) carveRampAt(ctx, best, paint);
 }
 
 /**
@@ -426,9 +499,11 @@ function carveBarrier(ctx: Ctx, o: BarrierOpts): void {
 }
 
 /**
- * Random-walk RIDGE barrier: a 2-wide line raised to `level`. After the cliff
- * pass its rims become unwalkable canyon walls / icefalls; the gap windows
- * leave the ground untouched, forming natural passes.
+ * Random-walk RIDGE barrier: a 2-wide line raised to `level`, with a 1-tile
+ * apron on both sides forced down to `level - 2`. The apron guarantees a
+ * clean ≥2-step cliff in the wall model (1-step slopes are walkable, so a
+ * ridge meeting level-1 hills would otherwise leak). Gap windows leave the
+ * ground untouched, forming natural passes.
  */
 function carveRidgeBarrier(
   ctx: Ctx,
@@ -440,6 +515,8 @@ function carveRidgeBarrier(
   const { rng, w, h } = ctx;
   const mainMax = vertical ? h : w;
   const crossMax = vertical ? w : h;
+  const apron = Math.max(0, level - 2);
+  const ridge = new Set<number>();
   let cross = Math.floor(crossMax * (band[0] + rng.next() * (band[1] - band[0])));
   for (let m = 2; m < mainMax - 2; m++) {
     cross = Math.max(4, Math.min(crossMax - 7, cross + rng.int(3) - 1));
@@ -455,6 +532,19 @@ function carveRidgeBarrier(
       if (ctx.noCarve[i]) continue;
       if (ctx.tiles[i] === TileKind.WATER || ctx.tiles[i] === TileKind.LAVA) continue;
       ctx.elev[i] = level;
+      ridge.add(i);
+    }
+  }
+  for (const i of ridge) {
+    const x = i % w;
+    const y = (i / w) | 0;
+    for (const [nx, ny] of [[x - 1, y], [x + 1, y], [x, y - 1], [x, y + 1]] as const) {
+      if (nx < 0 || ny < 0 || nx >= w || ny >= h) continue;
+      const n = ny * w + nx;
+      if (ridge.has(n) || ctx.noCarve[n]) continue;
+      const tk = ctx.tiles[n];
+      if (tk === TileKind.WATER || tk === TileKind.LAVA) continue;
+      if (ctx.elev[n] > apron) ctx.elev[n] = apron;
     }
   }
 }
@@ -913,21 +1003,128 @@ function genBase(ctx: Ctx): MapData {
   placeNodes(ctx, NodeKind.TREE, 8, clear);
   placeNodes(ctx, NodeKind.STONE_ROCK, 6, clear);
 
-  // Debris field + impact craters around the wreck, then meadow scatter.
-  scatterDecor(
-    ctx,
-    [DecorKind.SHIP_DEBRIS_A, DecorKind.SHIP_DEBRIS_B, DecorKind.SHIP_DEBRIS_C],
-    10,
-    nearWreckClear,
-    { near: { x: wreckC.x, y: wreckC.y, rMin: 3, rMax: 10 } }
-  );
-  scatterDecor(ctx, [DecorKind.CRATER], 3, nearWreckClear, {
-    near: { x: wreckC.x, y: wreckC.y, rMin: 3.5, rMax: 12 },
+  // ── Composed crash-site layout (deliberate placement, no uniform scatter) ──
+
+  /** Guarded exact placement: bounds, walkable, noCarve, clear, no tile reuse. */
+  const placeAt = (kind: DecorKindValue, tx: number, ty: number): boolean => {
+    if (tx < 2 || ty < 2 || tx >= w - 2 || ty >= h - 2) return false;
+    const i = ty * w + tx;
+    if (ctx.walk[i] !== 1 || ctx.noCarve[i]) return false;
+    if (inClear(clear, tx + 0.5, ty + 0.5)) return false;
+    if (!spacingOk(ctx, tx + 0.5, ty + 0.5, 1.0)) return false;
+    addDecor(ctx, kind, tx, ty);
+    return true;
+  };
+
+  // 1. Crash trail — the Prométheus came in low from the south-east. A
+  //    scorched furrow runs from the stern toward the SE rim, dressed with
+  //    hull debris and cooling impact craters, densest near the hull.
+  const stern = { x: wreck.x + 6, y: wreck.y + 3 };
+  const dir = { x: 0.82, y: 0.57 };
+  const TRAIL_LEN = 17;
+  for (let t = 0; t < TRAIL_LEN; t++) {
+    const cx = stern.x + dir.x * t;
+    const cy = stern.y + dir.y * t;
+    const halfW = t < 4 ? 2 : 1;
+    for (let oy = -halfW; oy <= halfW; oy++) {
+      for (let ox = -halfW; ox <= halfW; ox++) {
+        const x = Math.round(cx + ox);
+        const y = Math.round(cy + oy);
+        if (x < 2 || y < 2 || x >= w - 2 || y >= h - 2) continue;
+        const i = y * w + x;
+        if (ctx.noCarve[i] || ctx.walk[i] !== 1) continue;
+        if (rng.next() < 0.85 - t * 0.03) {
+          ctx.tiles[i] = (x + y + t) % 3 === 0 ? TileKind.SCORCHED : TileKind.DIRT;
+        }
+      }
+    }
+  }
+  const trailDebris = [
+    DecorKind.SHIP_DEBRIS_A,
+    DecorKind.SHIP_DEBRIS_B,
+    DecorKind.SHIP_DEBRIS_C,
+    DecorKind.SHIP_DEBRIS_A,
+    DecorKind.SHIP_DEBRIS_C,
+  ];
+  let dIdx = 0;
+  for (let t = 3; t < TRAIL_LEN && dIdx < trailDebris.length; t += 3) {
+    const sides = dIdx % 2 === 0 ? ([-1, 1] as const) : ([1, -1] as const);
+    let placed = false;
+    for (const side of sides) {
+      for (const off of [1 + rng.int(2), 1, 2]) {
+        const x = Math.round(stern.x + dir.x * t - dir.y * side * off);
+        const y = Math.round(stern.y + dir.y * t + dir.x * side * off);
+        if (placeAt(trailDebris[dIdx], x, y)) {
+          placed = true;
+          break;
+        }
+      }
+      if (placed) break;
+    }
+    if (placed) dIdx++;
+  }
+  for (const [t, side] of [[5, -2], [11, 2]] as const) {
+    const x = Math.round(stern.x + dir.x * t - dir.y * side);
+    const y = Math.round(stern.y + dir.y * t + dir.x * side);
+    placeAt(DecorKind.CRATER, x, y);
+  }
+
+  // 2. Kael's camp — one composed cluster NE of the wreck (outside its clear
+  //    radius): fire ring, supply crates, a fence windbreak, the banner.
+  const camp = { x: 21, y: 19 };
+  placeAt(DecorKind.CAMPFIRE, camp.x, camp.y);
+  placeAt(DecorKind.CRATE, camp.x + 2, camp.y);
+  placeAt(DecorKind.CRATE, camp.x + 1, camp.y - 1);
+  placeAt(DecorKind.FENCE, camp.x - 2, camp.y - 1);
+  placeAt(DecorKind.FENCE, camp.x - 2, camp.y);
+  placeAt(DecorKind.FENCE, camp.x - 1, camp.y - 2);
+  placeAt(DecorKind.BANNER, camp.x + 3, camp.y - 2);
+
+  // 3. Waystone marker — a single banner beside the travel point.
+  placeAt(DecorKind.BANNER, Math.floor(waystone.x) + 2, Math.floor(waystone.y) - 2);
+
+  // 4. Nature in clusters: three groves, one rock outcrop, then only light
+  //    flower/bush garnish across the meadow.
+  const isClearMeadow = (tx: number, ty: number): boolean => {
+    const tk = ctx.tiles[ty * w + tx];
+    return tk === TileKind.GRASS || tk === TileKind.GRASS_DARK;
+  };
+  const anchors: Pt[] = [];
+  for (let attempt = 0; attempt < 220 && anchors.length < 4; attempt++) {
+    const t = candidate(ctx, {});
+    if (!canPlaceAt(ctx, t, clear, 3)) continue;
+    if (!isClearMeadow(t.x, t.y)) continue;
+    if (Math.hypot(t.x - wreckC.x, t.y - wreckC.y) < 10) continue;
+    if (Math.hypot(t.x - camp.x, t.y - camp.y) < 7) continue;
+    if (anchors.some((a) => Math.hypot(a.x - t.x, a.y - t.y) < 11)) continue;
+    anchors.push(t);
+  }
+  anchors.forEach((a, gi) => {
+    if (gi < 3) {
+      // grove: 4-6 trees + mushrooms at the fringe
+      const trees = 4 + rng.int(3);
+      for (let k = 0; k < trees; k++) {
+        const ang = rng.next() * Math.PI * 2;
+        const rr = 1 + rng.next() * 2.2;
+        placeAt(
+          rng.next() < 0.7 ? DecorKind.OAK : DecorKind.BIRCH,
+          Math.round(a.x + Math.cos(ang) * rr),
+          Math.round(a.y + Math.sin(ang) * rr)
+        );
+      }
+      placeAt(DecorKind.MUSHROOM, Math.round(a.x + 3), Math.round(a.y + 1));
+    } else {
+      // rock outcrop
+      placeAt(DecorKind.ROCK_LARGE, Math.round(a.x), Math.round(a.y));
+      placeAt(DecorKind.ROCK_SMALL, Math.round(a.x + 1), Math.round(a.y + 1));
+      placeAt(DecorKind.ROCK_SMALL, Math.round(a.x - 1), Math.round(a.y + 1));
+    }
   });
-  scatterDecor(ctx, BASE_DECOR, 80, clear);
+  scatterDecor(ctx, [DecorKind.FLOWERS, DecorKind.BUSH], 22, clear);
 
   ensureConnectivity(ctx, playerSpawn, [waystone, ...ctx.nodes], TileKind.DIRT);
   enforceElevationInvariant(ctx);
+  flattenLiquids(ctx);
 
   return {
     id: ctx.def.id,
@@ -1042,6 +1239,7 @@ function finishWild(ctx: Ctx, frame: WildFrame, spawners: SpawnerZone[], carveTi
     carveTile
   );
   enforceElevationInvariant(ctx);
+  flattenLiquids(ctx);
   return {
     id: ctx.def.id,
     width: ctx.w,
@@ -1075,25 +1273,25 @@ function genWoods(ctx: Ctx): MapData {
   quantizeElevation(ctx, fractalNoise(rng, 21, 7), [0.58, 0.76]);
   majoritySmooth(ctx, 2);
   const heart = { x: w / 2 - 2 + rng.int(5), y: Math.floor(h * 0.4) + rng.int(5) };
-  stampPlateau(ctx, heart.x, heart.y, 9 + rng.next() * 2, 2);
-  stampPlateau(ctx, arena.x, arena.y, 7.5, 2);
+  stampSealedPlateau(ctx, heart.x, heart.y, 9 + rng.next() * 2, 2);
+  stampSealedPlateau(ctx, arena.x, arena.y, 7.5, 2);
 
   // River arms split the map; fords are the only natural crossings.
   carveBarrier(ctx, {
     vertical: true, tile: TileKind.WATER, width: 2, gapTile: TileKind.DIRT,
-    gaps: [0.22, 0.72], band: [0.4, 0.55],
+    gaps: [0.55], band: [0.4, 0.55],
   });
   carveBarrier(ctx, {
     vertical: false, tile: TileKind.WATER, width: 2, gapTile: TileKind.DIRT,
-    gaps: [0.3, 0.8], band: [0.62, 0.72],
+    gaps: [0.42], band: [0.62, 0.72],
   });
 
   // Small lake somewhere mid-map.
   paintBlob(ctx, 24 + rng.int(24), 22 + rng.int(20), 4.5 + rng.next() * 2, TileKind.WATER, false);
 
   const pairs = cliffPass(ctx);
-  carveRamps(ctx, pairs, 5, [{ x: arena.x, y: arena.y, r: 12 }]);
-  carveRampNear(ctx, pairs, heart.x, heart.y, 10);
+  carveRamps(ctx, pairs, 5, [{ x: arena.x, y: arena.y, r: 12 }], TileKind.DIRT);
+  carveRampNear(ctx, pairs, heart.x, heart.y, 10, TileKind.DIRT);
 
   const frame = wildFrame(ctx, TileKind.GRASS, TileKind.GRASS, 5);
   const regions = labelRegions(ctx);
@@ -1134,9 +1332,9 @@ function genSnow(ctx: Ctx): MapData {
   const arena = arenaAnchor(ctx);
   quantizeElevation(ctx, fractalNoise(rng, 20, 7), [0.54, 0.72]);
   majoritySmooth(ctx, 2);
-  carveRidgeBarrier(ctx, false, 2, [0.25, 0.75], [0.3, 0.48]);
+  carveRidgeBarrier(ctx, false, 2, [0.65], [0.3, 0.48]);
   carveRidgeBarrier(ctx, true, 2, [0.5], [0.55, 0.7]);
-  stampPlateau(ctx, arena.x, arena.y, 8, 2);
+  stampSealedPlateau(ctx, arena.x, arena.y, 8, 2);
 
   // Crevasse lines: open water cracks in the ice, bridged by ice spans.
   carveBarrier(ctx, {
@@ -1149,7 +1347,7 @@ function genSnow(ctx: Ctx): MapData {
   });
 
   const pairs = cliffPass(ctx);
-  carveRamps(ctx, pairs, 5, [{ x: arena.x, y: arena.y, r: 12 }]);
+  carveRamps(ctx, pairs, 5, [{ x: arena.x, y: arena.y, r: 12 }], TileKind.ICE);
 
   const frame = wildFrame(ctx, TileKind.SNOW, TileKind.STONE_GROUND, 5.5); // far-corner plateau
   const regions = labelRegions(ctx);
@@ -1177,8 +1375,8 @@ function genDesert(ctx: Ctx): MapData {
   // plus two deliberate canyon-wall ridge lines with passes.
   quantizeElevation(ctx, makeNoise(rng, 34, 11), [0.55, 0.78]);
   majoritySmooth(ctx, 1);
-  carveRidgeBarrier(ctx, true, 2, [0.3, 0.8], [0.3, 0.45]);
-  carveRidgeBarrier(ctx, false, 2, [0.2, 0.65], [0.45, 0.6]);
+  carveRidgeBarrier(ctx, true, 2, [0.55], [0.3, 0.45]);
+  carveRidgeBarrier(ctx, false, 2, [0.4], [0.45, 0.6]);
 
   // Ruin clusters: stone-floor blobs raised into mesas; cluster 0 is the
   // far-NE boss ruin.
@@ -1198,17 +1396,17 @@ function genDesert(ctx: Ctx): MapData {
   for (let c = 0; c < ruinCenters.length; c++) {
     const rc = ruinCenters[c];
     paintBlob(ctx, rc.x, rc.y, 4.5 + rng.next() * 1.5, TileKind.STONE_GROUND, true);
-    stampPlateau(ctx, rc.x, rc.y, c === 0 ? 6.5 : 5.5, 2);
+    stampSealedPlateau(ctx, rc.x, rc.y, c === 0 ? 6.5 : 5.5, 2);
   }
 
   const c0 = ruinCenters[0];
   const arenaPos = { x: c0.x + 0.5, y: c0.y + 0.5 };
 
   const pairs = cliffPass(ctx);
-  carveRamps(ctx, pairs, 6, [{ x: arenaPos.x, y: arenaPos.y, r: 10 }]);
+  carveRamps(ctx, pairs, 6, [{ x: arenaPos.x, y: arenaPos.y, r: 10 }], TileKind.STONE_GROUND);
   // Every outlying mesa gets one deliberate ramp onto its top.
   for (let c = 1; c < ruinCenters.length; c++) {
-    carveRampNear(ctx, pairs, ruinCenters[c].x, ruinCenters[c].y, 5.5);
+    carveRampNear(ctx, pairs, ruinCenters[c].x, ruinCenters[c].y, 5.5, TileKind.STONE_GROUND);
   }
 
   const frame = wildFrame(ctx, TileKind.SAND, TileKind.STONE_GROUND, 4, arenaPos);
@@ -1252,16 +1450,16 @@ function genLava(ctx: Ctx): MapData {
   const arena = arenaAnchor(ctx);
   quantizeElevation(ctx, fractalNoise(rng, 19, 7), [0.55, 0.72]);
   majoritySmooth(ctx, 2);
-  stampPlateau(ctx, arena.x, arena.y, 7.5, 2);
+  stampSealedPlateau(ctx, arena.x, arena.y, 7.5, 2);
 
   // Two wide lava channels (real barriers) crossed only at basalt bridges.
   carveBarrier(ctx, {
     vertical: true, tile: TileKind.LAVA, width: 3, gapTile: TileKind.BASALT,
-    gaps: [0.28, 0.75], band: [0.38, 0.58],
+    gaps: [0.6], band: [0.38, 0.58],
   });
   carveBarrier(ctx, {
     vertical: false, tile: TileKind.LAVA, width: 3, gapTile: TileKind.BASALT,
-    gaps: [0.22, 0.68], band: [0.42, 0.62],
+    gaps: [0.35], band: [0.42, 0.62],
   });
 
   // Scattered lava pools away from the spawn corner and the roost.
@@ -1277,7 +1475,7 @@ function genLava(ctx: Ctx): MapData {
   }
 
   const pairs = cliffPass(ctx);
-  carveRamps(ctx, pairs, 5, [{ x: arena.x, y: arena.y, r: 12 }]);
+  carveRamps(ctx, pairs, 5, [{ x: arena.x, y: arena.y, r: 12 }], TileKind.BASALT);
 
   const frame = wildFrame(ctx, TileKind.ASH, TileKind.SCORCHED, 5);
 
