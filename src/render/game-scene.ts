@@ -26,6 +26,7 @@ import {
   enqueueInput,
   getPlacementMode,
   registerIconProvider,
+  registerTextureIconProvider,
   setPlacementMode,
   setWorld,
 } from '../state';
@@ -81,6 +82,9 @@ export class GameScene extends Phaser.Scene {
       const key = `vx-item-${modelKind}-${tier}`;
       return this.textures.exists(key) ? this.textures.getBase64(key) : null;
     });
+    registerTextureIconProvider((key) =>
+      this.textures.exists(key) ? this.textures.getBase64(key) : null
+    );
 
     const inspectKey = inspectParam();
     if (inspectKey) {

@@ -800,3 +800,15 @@
 }
 @keyframes sfFadeIn { from { opacity: 0; } to { opacity: 1; } }
 @keyframes sfDrift { from { transform: translate3d(0, 0, 0); } to { transform: translate3d(60px, -40px, 0); } }
+
+/* Resource voxel icons (HUD bar + cost chips) */
+.sf-res-icon {
+  width: 20px;
+  height: 16px;
+  object-fit: contain;
+  image-rendering: pixelated;
+  vertical-align: middle;
+  flex: 0 0 auto;
+}
+.sf-cost .sf-res-icon { width: 16px; height: 13px; }
+.sf-btn.dev { opacity: 0.75; border-style: dashed; }

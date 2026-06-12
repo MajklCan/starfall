@@ -312,6 +312,11 @@ interface CliffPair {
 function cliffPass(ctx: Ctx): CliffPair[] {
   const { w, h } = ctx;
 
+  // Late despeckle: barriers, aprons and clearings carve the authored masses
+  // AFTER the early cleanup, leaving level-2 shards that read as random
+  // clutter. Dissolve them (level-2 only — ramp stairs are level 1).
+  removeSmallPlateaus(ctx, 24, 2);
+
   // Seal level-2+ regions first: with 1-step slopes freely walkable, any
   // high plateau touching level-1 terrain would leak a stroll-up route.
   // Dropping those level-1 neighbors to level-2-below turns every structural
@@ -341,9 +346,10 @@ function cliffPass(ctx: Ctx): CliffPair[] {
         if (n < 0) continue;
         const d = ctx.elev[i] - ctx.elev[n];
         if (d > -2 && d < 2) continue;
-        const pair = d < 0 ? { lo: i, hi: n } : { lo: n, hi: i };
-        ctx.walk[pair.lo] = 0;
-        pairs.push(pair);
+        // No walkability blocking: the ≥2-step EDGE itself is the wall
+        // (world.moveCircle enforces |Δelev| ≤ 1 per step), so movers stop
+        // exactly at the cliff face — never one tile early.
+        pairs.push(d < 0 ? { lo: i, hi: n } : { lo: n, hi: i });
       }
     }
   }
@@ -356,7 +362,7 @@ function cliffPass(ctx: Ctx): CliffPair[] {
  * quantization leaves staircase chaos (dozens of tiny terraces) instead of
  * broad readable plateaus — the desert was the worst offender.
  */
-function removeSmallPlateaus(ctx: Ctx, minSize: number): void {
+function removeSmallPlateaus(ctx: Ctx, minSize: number, onlyLevel?: number): void {
   const { w, h, elev } = ctx;
   const seen = new Uint8Array(w * h);
   for (let start = 0; start < elev.length; start++) {
@@ -385,6 +391,7 @@ function removeSmallPlateaus(ctx: Ctx, minSize: number): void {
       }
     }
     if (region.length >= minSize || counts.size === 0) continue;
+    if (onlyLevel !== undefined && lvl !== onlyLevel) continue;
     let best = lvl;
     let bestC = -1;
     for (const [l, c] of counts) {
@@ -480,36 +487,6 @@ function carveRampNear(
   if (best && bestScore < 4) carveRampAt(ctx, best, paint);
 }
 
-/**
- * Final safety net (runs AFTER the connectivity carver): wherever two
- * adjacent WALKABLE tiles differ by ≥ 2 steps, lower the higher one until the
- * whole map satisfies |Δelev| ≤ 1 between adjacent walkable tiles. Carved
- * paths through plateau rims naturally become stair ramps.
- */
-function enforceElevationInvariant(ctx: Ctx): void {
-  const { w, h, walk, elev } = ctx;
-  let changed = true;
-  while (changed) {
-    changed = false;
-    for (let y = 0; y < h; y++) {
-      for (let x = 0; x < w; x++) {
-        const i = y * w + x;
-        if (walk[i] !== 1) continue;
-        for (const n of [x < w - 1 ? i + 1 : -1, y < h - 1 ? i + w : -1]) {
-          if (n < 0 || walk[n] !== 1) continue;
-          const d = elev[i] - elev[n];
-          if (d >= 2) {
-            elev[i] = elev[n] + 1;
-            changed = true;
-          } else if (d <= -2) {
-            elev[n] = elev[i] + 1;
-            changed = true;
-          }
-        }
-      }
-    }
-  }
-}
 
 // ── Winding impassable barriers (rivers / crevasses / lava channels) ────────
 
@@ -539,11 +516,16 @@ function carveBarrier(ctx: Ctx, o: BarrierOpts): void {
     for (const g of o.gaps) {
       if (Math.abs(m - g * mainMax) < 1.5) inGap = true;
     }
-    for (let d = 0; d < o.width; d++) {
+    for (let d = -1; d <= o.width; d++) {
       const x = o.vertical ? cross + d : m;
       const y = o.vertical ? m : cross + d;
+      if (x < 2 || y < 2 || x >= w - 2 || y >= h - 2) continue;
       const i = y * w + x;
       if (ctx.noCarve[i]) continue;
+      // Channel + 1-tile shoulders sit at ground level: crossings always
+      // land flat instead of dead-ending into a gorge wall.
+      ctx.elev[i] = 0;
+      if (d < 0 || d >= o.width) continue; // shoulder only
       if (inGap) {
         ctx.tiles[i] = o.gapTile;
         ctx.walk[i] = 1;
@@ -760,10 +742,11 @@ function labelRegions(ctx: Ctx, minSize = 40): Regions {
       const x = i % w;
       const y = (i / w) | 0;
       for (const n of [x > 0 ? i - 1 : -1, x < w - 1 ? i + 1 : -1, y > 0 ? i - w : -1, y < h - 1 ? i + w : -1]) {
-        if (n >= 0 && walk[n] === 1 && labels[n] === -1) {
-          labels[n] = id;
-          queue[tail++] = n;
-        }
+        if (n < 0 || walk[n] !== 1 || labels[n] !== -1) continue;
+        const d = ctx.elev[i] - ctx.elev[n];
+        if (d > 1 || d < -1) continue; // edge rule: cliffs separate regions
+        labels[n] = id;
+        queue[tail++] = n;
       }
     }
     sizes.push(size);
@@ -889,8 +872,13 @@ function thicketWalls(ctx: Ctx, walls: number, clear: readonly Circle[]): void {
 
 // ── Connectivity ────────────────────────────────────────────────────────────
 
+/**
+ * Reachability flood under the EDGE-COLLISION rule: a step between adjacent
+ * walkable tiles is possible only when |Δelev| ≤ 1 (movement matches
+ * world.moveCircle). Cliff edges are walls without any blocked rim tiles.
+ */
 function floodFrom(ctx: Ctx, sx: number, sy: number): Uint8Array {
-  const { w, h, walk } = ctx;
+  const { w, h, walk, elev } = ctx;
   const reached = new Uint8Array(w * h);
   const start = Math.floor(sy) * w + Math.floor(sx);
   if (walk[start] !== 1) return reached;
@@ -899,14 +887,21 @@ function floodFrom(ctx: Ctx, sx: number, sy: number): Uint8Array {
   let tail = 0;
   queue[tail++] = start;
   reached[start] = 1;
+  const step = (from: number, to: number): void => {
+    if (walk[to] !== 1 || reached[to]) return;
+    const d = elev[from] - elev[to];
+    if (d > 1 || d < -1) return;
+    reached[to] = 1;
+    queue[tail++] = to;
+  };
   while (head < tail) {
     const i = queue[head++];
     const x = i % w;
     const y = (i / w) | 0;
-    if (x > 0 && walk[i - 1] === 1 && !reached[i - 1]) { reached[i - 1] = 1; queue[tail++] = i - 1; }
-    if (x < w - 1 && walk[i + 1] === 1 && !reached[i + 1]) { reached[i + 1] = 1; queue[tail++] = i + 1; }
-    if (y > 0 && walk[i - w] === 1 && !reached[i - w]) { reached[i - w] = 1; queue[tail++] = i - w; }
-    if (y < h - 1 && walk[i + w] === 1 && !reached[i + w]) { reached[i + w] = 1; queue[tail++] = i + w; }
+    if (x > 0) step(i, i - 1);
+    if (x < w - 1) step(i, i + 1);
+    if (y > 0) step(i, i - w);
+    if (y < h - 1) step(i, i + w);
   }
   return reached;
 }
@@ -951,13 +946,26 @@ function carveTo(ctx: Ctx, tx: number, ty: number, reached: Uint8Array, carveTil
     }
   }
   if (meet === -1) return; // sealed off by noCarve — cannot happen for placed targets
+  // Walk meet → target, opening tiles AND stair-stepping elevation so every
+  // consecutive pair differs by ≤ 1 — the carved path is a real ramp under
+  // the edge-collision rule, not just repainted ground.
   let cur: number = meet;
+  let prevElev = ctx.elev[meet];
   while (cur !== -1) {
     if (walk[cur] !== 1) {
       walk[cur] = 1;
       ctx.tiles[cur] = carveTile;
       removeBlockingDecorAt(ctx, cur % w, (cur / w) | 0);
     }
+    const e = ctx.elev[cur];
+    if (e - prevElev > 1) {
+      ctx.elev[cur] = prevElev + 1;
+      ctx.tiles[cur] = carveTile;
+    } else if (prevElev - e > 1) {
+      ctx.elev[cur] = prevElev - 1;
+      ctx.tiles[cur] = carveTile;
+    }
+    prevElev = ctx.elev[cur];
     cur = prev[cur];
   }
 }
@@ -1194,7 +1202,6 @@ function genBase(ctx: Ctx): MapData {
   scatterDecor(ctx, [DecorKind.FLOWERS, DecorKind.BUSH], 22, clear);
 
   ensureConnectivity(ctx, playerSpawn, [waystone, ...ctx.nodes], TileKind.DIRT);
-  enforceElevationInvariant(ctx);
   flattenLiquids(ctx);
 
   return {
@@ -1309,7 +1316,6 @@ function finishWild(ctx: Ctx, frame: WildFrame, spawners: SpawnerZone[], carveTi
     [frame.waystone, frame.bossArena, ...ctx.nodes, ...spawners],
     carveTile
   );
-  enforceElevationInvariant(ctx);
   flattenLiquids(ctx);
   return {
     id: ctx.def.id,
@@ -1341,9 +1347,9 @@ function genWoods(ctx: Ctx): MapData {
 
   // Plateaus: quantized hills + the raised heartwood plateau + boss plateau.
   const arena = arenaAnchor(ctx);
-  quantizeElevation(ctx, fractalNoise(rng, 21, 7), [0.66], [0, 2]);
+  quantizeElevation(ctx, fractalNoise(rng, 24, 9), [0.68], [0, 2]);
   majoritySmooth(ctx, 2);
-  removeSmallPlateaus(ctx, 28);
+  removeSmallPlateaus(ctx, 40);
   const heart = { x: w / 2 - 2 + rng.int(5), y: Math.floor(h * 0.4) + rng.int(5) };
   stampSealedPlateau(ctx, heart.x, heart.y, 9 + rng.next() * 2, 2);
   stampSealedPlateau(ctx, arena.x, arena.y, 7.5, 2);
@@ -1402,9 +1408,9 @@ function genSnow(ctx: Ctx): MapData {
 
   // Ridge plateaus + an icefall ridge wall + the boss glacier shelf.
   const arena = arenaAnchor(ctx);
-  quantizeElevation(ctx, fractalNoise(rng, 20, 7), [0.62], [0, 2]);
+  quantizeElevation(ctx, fractalNoise(rng, 24, 9), [0.66], [0, 2]);
   majoritySmooth(ctx, 2);
-  removeSmallPlateaus(ctx, 28);
+  removeSmallPlateaus(ctx, 40);
   carveRidgeBarrier(ctx, false, 2, [0.65], [0.3, 0.48]);
   carveRidgeBarrier(ctx, true, 2, [0.5], [0.55, 0.7]);
   stampSealedPlateau(ctx, arena.x, arena.y, 8, 2);
@@ -1450,12 +1456,11 @@ function genDesert(ctx: Ctx): MapData {
 
   // Steep dune ridges: stretched noise quantized into long elevation walls,
   // plus two deliberate canyon-wall ridge lines with passes.
-  quantizeElevation(ctx, makeNoise(rng, 30, 30), [0.78], [0, 2]);
-  majoritySmooth(ctx, 3);
-  removeSmallPlateaus(ctx, 44);
-  carveRidgeBarrier(ctx, true, 2, [0.55], [0.3, 0.45]);
-  carveRidgeBarrier(ctx, false, 2, [0.4], [0.45, 0.6]);
-  carveRidgeBarrier(ctx, true, 2, [0.3], [0.62, 0.78]);
+  // Pure authored relief: flat sand; mesas + dune-ridge walls are the ONLY
+  // elevation — no noise blobs. Mesas stamp FIRST so the ridge walls drawn
+  // after run cleanly up to mesa flanks (aprons would otherwise punch holes
+  // through the walls).
+  ctx.elev.fill(0);
 
   // Ruin clusters: stone-floor blobs raised into mesas; cluster 0 is the
   // far-NE boss ruin.
@@ -1477,6 +1482,12 @@ function genDesert(ctx: Ctx): MapData {
     paintBlob(ctx, rc.x, rc.y, 4.5 + rng.next() * 1.5, TileKind.STONE_GROUND, true);
     stampSealedPlateau(ctx, rc.x, rc.y, c === 0 ? 6.5 : 5.5, 2);
   }
+
+  // Canyon walls: deliberate ridge lines with single passes, drawn over the
+  // flat sand so they connect mesa to mesa.
+  carveRidgeBarrier(ctx, true, 2, [0.55], [0.3, 0.45]);
+  carveRidgeBarrier(ctx, false, 2, [0.4], [0.45, 0.6]);
+  carveRidgeBarrier(ctx, true, 2, [0.3], [0.62, 0.78]);
 
   const c0 = ruinCenters[0];
   const arenaPos = { x: c0.x + 0.5, y: c0.y + 0.5 };
@@ -1527,9 +1538,9 @@ function genLava(ctx: Ctx): MapData {
 
   // Basalt terraces + the drake's scorched roost plateau.
   const arena = arenaAnchor(ctx);
-  quantizeElevation(ctx, fractalNoise(rng, 19, 7), [0.63], [0, 2]);
+  quantizeElevation(ctx, fractalNoise(rng, 23, 9), [0.67], [0, 2]);
   majoritySmooth(ctx, 2);
-  removeSmallPlateaus(ctx, 28);
+  removeSmallPlateaus(ctx, 40);
   stampSealedPlateau(ctx, arena.x, arena.y, 7.5, 2);
 
   // Two wide lava channels (real barriers) crossed only at basalt bridges.

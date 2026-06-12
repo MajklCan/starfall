@@ -569,4 +569,97 @@ const PROJECTILE_ENTRIES: StaticModelEntry[] = [
   { key: `vx-proj-${ProjectileKind.ROCK}`, voxelW: 4, originY: 0.5, build: buildRockProjectile },
 ];
 
-export const STATIC_MODELS: StaticModelEntry[] = [...makeIconEntries(), ...PROJECTILE_ENTRIES];
+// ── Resource icons (vx-res-<ResourceId>, HUD bar + cost chips) ──────────────
+
+const RES_BOUNDS: VoxelBounds = { minX: 0, maxX: 11, minY: 0, maxY: 7, minZ: 0, maxZ: 9 };
+
+function resBuilder(
+  fn: (put: (x: number, y: number, z: number, c: number) => void) => void
+): () => Voxel[] {
+  return () => {
+    const cells = new Map<string, Voxel>();
+    fn((x, y, z, color) => cells.set(`${x},${y},${z}`, { x, y, z, color }));
+    return Array.from(cells.values());
+  };
+}
+
+function box3(
+  put: (x: number, y: number, z: number, c: number) => void,
+  x0: number, y0: number, z0: number, x1: number, y1: number, z1: number, c: number
+): void {
+  for (let z = z0; z <= z1; z++) {
+    for (let y = y0; y <= y1; y++) {
+      for (let x = x0; x <= x1; x++) put(x, y, z, c);
+    }
+  }
+}
+
+const RESOURCE_ENTRIES: StaticModelEntry[] = [
+  // 0 Gold — coin stack + leaning coin
+  { key: 'vx-res-0', voxelW: 6, originY: 0.5, bounds: RES_BOUNDS, build: resBuilder((put) => {
+    box3(put, 3, 2, 0, 7, 5, 0, P.GOLD_ORE_D);
+    box3(put, 3, 2, 1, 7, 5, 2, P.GOLD);
+    box3(put, 4, 3, 3, 6, 4, 4, P.GOLD);
+    put(5, 3, 5, P.GOLD_ORE);
+    box3(put, 8, 3, 0, 9, 4, 1, P.GOLD_ORE);
+  }) },
+  // 1 Wood — two stacked logs with pale ring ends
+  { key: 'vx-res-1', voxelW: 6, originY: 0.5, bounds: RES_BOUNDS, build: resBuilder((put) => {
+    box3(put, 1, 2, 0, 9, 4, 1, P.TREE_TRUNK_L);
+    box3(put, 1, 2, 0, 1, 4, 1, P.ARROW_SHAFT);
+    box3(put, 9, 2, 0, 9, 4, 1, P.ARROW_SHAFT);
+    box3(put, 3, 2, 2, 8, 4, 3, P.WOOD_M);
+    box3(put, 3, 2, 2, 3, 4, 3, P.ARROW_SHAFT);
+  }) },
+  // 2 Stone — block pile
+  { key: 'vx-res-2', voxelW: 6, originY: 0.5, bounds: RES_BOUNDS, build: resBuilder((put) => {
+    box3(put, 2, 2, 0, 6, 5, 2, P.STONE_ORE_M);
+    box3(put, 6, 3, 0, 9, 5, 1, P.STONE_ORE_D);
+    box3(put, 3, 2, 3, 5, 4, 4, P.STONE_ORE_L);
+  }) },
+  // 3 Iron — crossed ingots
+  { key: 'vx-res-3', voxelW: 6, originY: 0.5, bounds: RES_BOUNDS, build: resBuilder((put) => {
+    box3(put, 2, 2, 0, 8, 4, 1, P.STEEL);
+    box3(put, 2, 2, 0, 2, 4, 1, P.MAIL_D);
+    box3(put, 4, 3, 2, 9, 5, 3, P.MAIL);
+    box3(put, 9, 3, 2, 9, 5, 3, P.MAIL_D);
+  }) },
+  // 4 Crystal — glowing shard cluster
+  { key: 'vx-res-4', voxelW: 6, originY: 0.5, bounds: RES_BOUNDS, build: resBuilder((put) => {
+    box3(put, 4, 3, 0, 6, 5, 4, P.CRYSTAL_M);
+    box3(put, 5, 4, 5, 5, 4, 6, P.CRYSTAL_L);
+    box3(put, 2, 3, 0, 3, 4, 2, P.CRYSTAL_D);
+    put(2, 3, 3, P.CRYSTAL_L);
+    box3(put, 7, 3, 0, 8, 4, 1, P.CRYSTAL_M);
+    put(8, 4, 2, P.CRYSTAL_L);
+  }) },
+  // 5 Sulfur — crusted yellow chunks
+  { key: 'vx-res-5', voxelW: 6, originY: 0.5, bounds: RES_BOUNDS, build: resBuilder((put) => {
+    box3(put, 3, 2, 0, 7, 5, 1, P.SULFUR_M);
+    box3(put, 4, 3, 2, 6, 4, 3, P.SULFUR_L);
+    put(5, 3, 4, P.SULFUR_L);
+    box3(put, 8, 3, 0, 9, 4, 0, P.SULFUR_D);
+  }) },
+  // 6 Obsidian — jagged dark shard with violet sheen
+  { key: 'vx-res-6', voxelW: 6, originY: 0.5, bounds: RES_BOUNDS, build: resBuilder((put) => {
+    box3(put, 4, 3, 0, 7, 5, 1, P.OBSIDIAN_M);
+    box3(put, 5, 3, 2, 6, 4, 4, P.OBSIDIAN_M);
+    put(6, 3, 5, P.OBSIDIAN_SHEEN);
+    put(6, 4, 2, P.OBSIDIAN_SHEEN);
+    box3(put, 2, 3, 0, 3, 4, 0, P.OBSIDIAN_D);
+  }) },
+  // 7 Scrap — bent hull plates, burnt edge, status blinker
+  { key: 'vx-res-7', voxelW: 6, originY: 0.5, bounds: RES_BOUNDS, build: resBuilder((put) => {
+    box3(put, 2, 2, 0, 8, 5, 0, P.HULL_M);
+    box3(put, 7, 2, 0, 8, 5, 0, P.HULL_BURNT);
+    box3(put, 3, 3, 1, 7, 4, 1, P.HULL_L);
+    put(4, 3, 2, P.NAV_LIGHT_GREEN);
+    box3(put, 8, 3, 1, 9, 4, 2, P.COPPER);
+  }) },
+];
+
+export const STATIC_MODELS: StaticModelEntry[] = [
+  ...makeIconEntries(),
+  ...PROJECTILE_ENTRIES,
+  ...RESOURCE_ENTRIES,
+];

@@ -79,7 +79,7 @@ export function initUi(): void {
     root.style.height = `${height}px`;
   };
 
-  const loop = (): void => {
+  const frame = (): void => {
     align();
     const world = getWorld();
     if (world) {
@@ -89,7 +89,15 @@ export function initUi(): void {
       toastsFrame(world);
       hintsFrame(world);
     }
+  };
+  const loop = (): void => {
+    frame();
     window.requestAnimationFrame(loop);
   };
   window.requestAnimationFrame(loop);
+  // rAF stops in hidden tabs while the sim keeps stepping (background timer in
+  // GameScene) — keep the DOM HUD/toasts/death overlay live on a coarse timer.
+  window.setInterval(() => {
+    if (document.hidden) frame();
+  }, 250);
 }

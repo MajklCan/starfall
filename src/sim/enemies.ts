@@ -25,7 +25,7 @@ import { EnemyState, MapId, ProjectileKind, type EnemyKindIdValue } from './ids'
 import { damagePlayer, spawnProjectile } from './combat';
 import { ENEMY_TABLE } from './defs/enemy-defs';
 import { MAP_TABLE } from './defs/map-defs';
-import { circleFree, currentMap, distSq, moveCircle } from './world';
+import { circleFree, currentMap, distSq, elevAtPos, moveCircle } from './world';
 import {
   pushEvent,
   pushSoundCue,
@@ -276,8 +276,9 @@ function moveToward(
   // tiles out (deterministic tie-break — no rng available here, none needed).
   const progress = Math.hypot(moved.x - x, moved.y - y);
   if (progress < step * 0.35 && EnemyC.detourTicks[eid] === 0) {
-    const leftFree = circleFree(map, x - ndy * 1.2, y + ndx * 1.2, radius);
-    const rightFree = circleFree(map, x + ndy * 1.2, y - ndx * 1.2, radius);
+    const refE = elevAtPos(map, x, y);
+    const leftFree = circleFree(map, x - ndy * 1.2, y + ndx * 1.2, radius, refE);
+    const rightFree = circleFree(map, x + ndy * 1.2, y - ndx * 1.2, radius, refE);
     let sign: number;
     if (leftFree !== rightFree) sign = leftFree ? 1 : -1;
     else sign = (eid + Math.floor(x * 3) + Math.floor(y * 3)) % 2 === 0 ? 1 : -1;
@@ -297,7 +298,7 @@ function startWander(world: SimWorld, map: MapData, eid: number, def: EnemyDef):
     const r = 0.5 + world.rng.next() * (WANDER_RADIUS - 0.5);
     const cx = Math.max(def.radius, Math.min(map.width - def.radius, ax + Math.cos(angle) * r));
     const cy = Math.max(def.radius, Math.min(map.height - def.radius, ay + Math.sin(angle) * r));
-    if (circleFree(map, cx, cy, def.radius)) {
+    if (circleFree(map, cx, cy, def.radius, elevAtPos(map, ax, ay))) {
       wx = cx;
       wy = cy;
       break;
@@ -372,7 +373,7 @@ function pickSpawnPoint(
     const r = world.rng.next() * zone.radius;
     const x = Math.max(radius, Math.min(map.width - radius, zone.x + Math.cos(angle) * r));
     const y = Math.max(radius, Math.min(map.height - radius, zone.y + Math.sin(angle) * r));
-    if (circleFree(map, x, y, radius)) return { x, y };
+    if (circleFree(map, x, y, radius, elevAtPos(map, zone.x, zone.y))) return { x, y };
   }
   return null;
 }

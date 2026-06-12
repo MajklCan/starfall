@@ -150,15 +150,31 @@ export function isWalkableTile(map: MapData, tx: number, ty: number): boolean {
   return map.walkability[ty * map.width + tx] === 1;
 }
 
-/** True if a circle at (x,y) with radius r overlaps only walkable tiles. */
-export function circleFree(map: MapData, x: number, y: number, r: number): boolean {
+/**
+ * True if a circle at (x,y) with radius r overlaps only walkable tiles.
+ * With `refElev` set, tiles more than 1 elevation step away from it count as
+ * blocked too — this puts cliff collision exactly AT the wall edge: the lower
+ * ground stays walkable right up to the face, and movers stop at the visible
+ * cliff line instead of one tile early (no blocked rim strips anywhere).
+ */
+export function circleFree(
+  map: MapData,
+  x: number,
+  y: number,
+  r: number,
+  refElev?: number
+): boolean {
   const minTx = Math.floor(x - r);
   const maxTx = Math.floor(x + r);
   const minTy = Math.floor(y - r);
   const maxTy = Math.floor(y + r);
   for (let ty = minTy; ty <= maxTy; ty++) {
     for (let tx = minTx; tx <= maxTx; tx++) {
-      if (isWalkableTile(map, tx, ty)) continue;
+      const open =
+        isWalkableTile(map, tx, ty) &&
+        (refElev === undefined ||
+          Math.abs(map.elevation[ty * map.width + tx] - refElev) <= 1);
+      if (open) continue;
       // circle vs tile AABB
       const cx = Math.max(tx, Math.min(x, tx + 1));
       const cy = Math.max(ty, Math.min(y, ty + 1));
@@ -170,7 +186,18 @@ export function circleFree(map: MapData, x: number, y: number, r: number): boole
   return true;
 }
 
-/** Axis-separated slide movement. Returns the new position. */
+/** Elevation under a (fractional) position, clamped to map bounds. */
+export function elevAtPos(map: MapData, x: number, y: number): number {
+  const tx = Math.max(0, Math.min(map.width - 1, Math.floor(x)));
+  const ty = Math.max(0, Math.min(map.height - 1, Math.floor(y)));
+  return map.elevation[ty * map.width + tx];
+}
+
+/**
+ * Axis-separated slide movement, elevation-aware: a mover can change at most
+ * 1 level per tile (ramps), so ≥2-step cliff edges are hard walls crossed
+ * only where stairs were carved.
+ */
 export function moveCircle(
   map: MapData,
   x: number,
@@ -181,10 +208,14 @@ export function moveCircle(
 ): { x: number; y: number } {
   let nx = x;
   let ny = y;
+  let refElev = elevAtPos(map, x, y);
   const tryX = Math.max(r, Math.min(map.width - r, x + dx));
-  if (circleFree(map, tryX, ny, r)) nx = tryX;
+  if (circleFree(map, tryX, ny, r, refElev)) {
+    nx = tryX;
+    refElev = elevAtPos(map, nx, ny);
+  }
   const tryY = Math.max(r, Math.min(map.height - r, y + dy));
-  if (circleFree(map, nx, tryY, r)) ny = tryY;
+  if (circleFree(map, nx, tryY, r, refElev)) ny = tryY;
   return { x: nx, y: ny };
 }
 

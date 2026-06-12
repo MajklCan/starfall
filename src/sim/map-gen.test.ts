@@ -28,11 +28,18 @@ function walkableAt(map: MapData, x: number, y: number): boolean {
 }
 
 /** 4-dir flood fill over walkability from the player spawn. */
+/** Movement edge rule (matches world.moveCircle): walkable AND |Δelev| ≤ 1. */
+function canStep(map: MapData, from: number, to: number): boolean {
+  if (map.walkability[to] !== 1) return false;
+  const d = map.elevation[from] - map.elevation[to];
+  return d >= -1 && d <= 1;
+}
+
 function flood(map: MapData): Uint8Array {
-  const { width: w, height: h, walkability: walk } = map;
+  const { width: w, height: h } = map;
   const reached = new Uint8Array(w * h);
   const start = Math.floor(map.playerSpawn.y) * w + Math.floor(map.playerSpawn.x);
-  if (walk[start] !== 1) return reached;
+  if (map.walkability[start] !== 1) return reached;
   const queue = [start];
   reached[start] = 1;
   while (queue.length > 0) {
@@ -45,7 +52,7 @@ function flood(map: MapData): Uint8Array {
       y > 0 ? i - w : -1,
       y < h - 1 ? i + w : -1,
     ]) {
-      if (n >= 0 && walk[n] === 1 && reached[n] === 0) {
+      if (n >= 0 && reached[n] === 0 && canStep(map, i, n)) {
         reached[n] = 1;
         queue.push(n);
       }
@@ -54,12 +61,12 @@ function flood(map: MapData): Uint8Array {
   return reached;
 }
 
-/** 4-dir BFS step-distance from spawn (-1 = unreachable). */
+/** Edge-rule BFS step-distance from spawn (-1 = unreachable). */
 function bfsDistances(map: MapData): Int32Array {
-  const { width: w, height: h, walkability: walk } = map;
+  const { width: w, height: h } = map;
   const dist = new Int32Array(w * h).fill(-1);
   const start = Math.floor(map.playerSpawn.y) * w + Math.floor(map.playerSpawn.x);
-  if (walk[start] !== 1) return dist;
+  if (map.walkability[start] !== 1) return dist;
   const queue = new Int32Array(w * h);
   let head = 0;
   let tail = 0;
@@ -75,7 +82,7 @@ function bfsDistances(map: MapData): Int32Array {
       y > 0 ? i - w : -1,
       y < h - 1 ? i + w : -1,
     ]) {
-      if (n >= 0 && walk[n] === 1 && dist[n] === -1) {
+      if (n >= 0 && dist[n] === -1 && canStep(map, i, n)) {
         dist[n] = dist[i] + 1;
         queue[tail++] = n;
       }
@@ -210,26 +217,28 @@ describe('shared invariants', () => {
 // ── Elevation ───────────────────────────────────────────────────────────────
 
 describe('elevation', () => {
-  it('adjacent walkable tiles never differ by more than 1 step (all maps, all seeds)', () => {
+  // Edge-collision model: walkable tiles CAN sit 2 levels apart — that shared
+  // edge IS the cliff wall (movement enforces |Δelev| ≤ 1 per step). The
+  // invariants that matter now: walls exist on wild maps, and every REACHABLE
+  // tile was reached through legal ≤1 steps (flood/bfs helpers encode this;
+  // the connectivity suite asserts the gameplay targets).
+  it('wild maps have real cliff walls (≥2-step walkable edges exist)', () => {
     for (const seed of [SEED, ...EXTRA_SEEDS]) {
-      for (const id of ALL_MAP_IDS) {
+      for (const id of WILD_IDS) {
         const map = generateMap(id, seed);
         const { width: w, height: h, walkability: walk, elevation: elev } = map;
+        let walls = 0;
         for (let y = 0; y < h; y++) {
           for (let x = 0; x < w; x++) {
             const i = y * w + x;
             if (walk[i] !== 1) continue;
             for (const n of [x < w - 1 ? i + 1 : -1, y < h - 1 ? i + w : -1]) {
               if (n < 0 || walk[n] !== 1) continue;
-              const d = Math.abs(elev[i] - elev[n]);
-              if (d > 1) {
-                expect.fail(
-                  `map ${id} seed ${seed}: walkable tiles ${i} and ${n} differ by ${d} elevation steps`
-                );
-              }
+              if (Math.abs(elev[i] - elev[n]) >= 2) walls++;
             }
           }
         }
+        expect(walls).toBeGreaterThan(30);
       }
     }
   });

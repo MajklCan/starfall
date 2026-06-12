@@ -24,6 +24,8 @@ function setWidth(node: HTMLElement, frac: number): void {
 }
 
 export class Hud {
+  private readonly root: HTMLElement;
+  private resIconsUpgraded = false;
   private readonly hpFill: HTMLElement;
   private readonly hpText: HTMLElement;
   private readonly xpFill: HTMLElement;
@@ -39,6 +41,7 @@ export class Hud {
   private readonly hintEl: HTMLElement;
 
   constructor(root: HTMLElement) {
+    this.root = root;
     // Top-left player plate.
     const plate = el('div', 'hud-plate sf-scanlines');
     const nameRow = el('div', 'hud-name-row');
@@ -113,6 +116,25 @@ export class Hud {
 
   update(world: SimWorld): void {
     const p = world.player;
+
+    // The HUD is built before Phaser bakes textures — upgrade the fallback
+    // resource dots to voxel icons once the texture bridge resolves.
+    if (!this.resIconsUpgraded) {
+      const dots = this.root.querySelectorAll('.hud-res-cell .sf-dot');
+      if (dots.length > 0) {
+        let upgraded = 0;
+        dots.forEach((dot, idx) => {
+          const fresh = resourceDot(idx as ResourceIdValue);
+          if (fresh.tagName === 'IMG') {
+            dot.replaceWith(fresh);
+            upgraded++;
+          }
+        });
+        if (upgraded === dots.length) this.resIconsUpgraded = true;
+      } else {
+        this.resIconsUpgraded = true;
+      }
+    }
 
     // HP / level / XP.
     const maxHp = Math.max(1, world.stats.maxHp);

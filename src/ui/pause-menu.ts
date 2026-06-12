@@ -5,8 +5,9 @@
  */
 
 import { getAudio, type AudioChannel } from '@render/audio';
+import { RESOURCE_COUNT, ResourceId, type ResourceIdValue } from '@sim/ids';
 import { SAVE_KEY, saveToLocalStorage } from '@sim/save-load';
-import { getWorld } from '../state';
+import { enqueueInput, getWorld } from '../state';
 import { btn, controlsList, el, richText } from './dom';
 import { panels, type PanelDef } from './panels';
 import { showToast } from './toasts';
@@ -82,6 +83,20 @@ export const pausePanel: PanelDef = {
     volumes.appendChild(volumeRow('music'));
     volumes.appendChild(volumeRow('sfx'));
     col.appendChild(volumes);
+
+    // Dev cheat — quick resource grant for testing the build/tech loop.
+    col.appendChild(el('div', 'sf-col-head', 'Dev'));
+    const cheat = btn('CHEAT: +500 ALL RESOURCES', 'wide dev');
+    cheat.addEventListener('click', () => {
+      const world = getWorld();
+      if (!world) return;
+      for (let r = 0; r < RESOURCE_COUNT; r++) {
+        enqueueInput({ kind: 'cheatGrant', resource: r as ResourceIdValue, amount: 500 });
+      }
+      enqueueInput({ kind: 'cheatGrant', resource: ResourceId.GOLD, amount: 1500 });
+      showToast('Cheat: +500 of everything (+2000 gold).');
+    });
+    col.appendChild(cheat);
 
     col.appendChild(el('div', 'sf-col-head', 'Controls'));
     col.appendChild(controlsList());

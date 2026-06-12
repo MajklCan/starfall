@@ -48,6 +48,28 @@ export function getItemIcon(modelKind: string, tier: number): string | null {
   return iconProvider ? iconProvider(modelKind, tier) : null;
 }
 
+/** Generic baked-texture → data-URL bridge (resource icons etc.). */
+type TextureIconProvider = (key: string) => string | null;
+let textureIconProvider: TextureIconProvider | null = null;
+
+export function registerTextureIconProvider(fn: TextureIconProvider): void {
+  textureIconProvider = fn;
+}
+
+export function getTextureIcon(key: string): string | null {
+  return textureIconProvider ? textureIconProvider(key) : null;
+}
+
+// Dev affordance: lets QA verify the real app-instance bridges from the console.
+declare global {
+  interface Window {
+    __STATE__?: { getTextureIcon: typeof getTextureIcon; getWorld: typeof getWorld };
+  }
+}
+if (typeof window !== 'undefined') {
+  window.__STATE__ = { getTextureIcon, getWorld };
+}
+
 /**
  * Building-placement mode: the UI sets the defId when the player picks a
  * building from the build menu; GameScene renders the green/red ghost at the

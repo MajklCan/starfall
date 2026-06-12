@@ -7,7 +7,7 @@
 import { TIER_COLORS } from '@sim/defs/item-defs';
 import { RESOURCE_NAMES, type ResourceIdValue } from '@sim/ids';
 import type { ItemDef, ItemStats, SimWorld } from '@sim/types';
-import { getItemIcon } from '../state';
+import { getItemIcon, getTextureIcon } from '../state';
 
 /** UI accent per resource (emoji-free colored squares). */
 export const RESOURCE_COLORS: Record<ResourceIdValue, string> = {
@@ -58,7 +58,23 @@ export function keyChip(key: string, label: string): HTMLElement {
   return chip;
 }
 
+const resIconCache = new Map<number, string | null>();
+
+/** Voxel resource icon (vx-res-<id>), falling back to a colored dot until
+ *  textures are baked. Data URLs are memoized once resolved. */
 export function resourceDot(res: ResourceIdValue): HTMLElement {
+  let url = resIconCache.get(res);
+  if (url === undefined) {
+    url = getTextureIcon(`vx-res-${res}`);
+    if (url !== null) resIconCache.set(res, url);
+  }
+  if (url) {
+    const img = document.createElement('img');
+    img.src = url;
+    img.className = 'sf-res-icon';
+    img.alt = RESOURCE_NAMES[res];
+    return img;
+  }
   const dot = el('span', 'sf-dot');
   dot.style.background = RESOURCE_COLORS[res];
   return dot;
