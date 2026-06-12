@@ -20,6 +20,7 @@ vi.mock('./map-gen', async () => {
         height,
         tiles: new Uint8Array(width * height).fill(TileKind.GRASS),
         walkability: new Uint8Array(width * height).fill(1),
+        elevation: new Uint8Array(width * height),
         buildable: new Uint8Array(width * height).fill(1),
         decorations: [
           { kind: DecorKind.BUSH, x: 4, y: 5 },

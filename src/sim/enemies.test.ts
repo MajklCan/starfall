@@ -144,6 +144,7 @@ function makeFlatMap(
     width,
     height,
     tiles: new Uint8Array(width * height).fill(TileKind.GRASS),
+    elevation: new Uint8Array(width * height),
     walkability: new Uint8Array(width * height).fill(1),
     decorations: [],
     nodes: [],
