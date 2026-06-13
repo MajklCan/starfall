@@ -59,7 +59,9 @@ export class GameScene extends Phaser.Scene {
   private mapVisuals!: MapVisuals;
   private entitySync!: EntitySync;
   private keys: MoveKeys | null = null;
-  private followTarget!: Phaser.GameObjects.Zone;
+  /** Smoothed float camera scroll; rendered scroll is round()ed from these. */
+  private camX = 0;
+  private camY = 0;
   private ghost: Phaser.GameObjects.Image | null = null;
   private inspectView: InspectView | null = null;
   private slashHoldMs = 0;
@@ -99,8 +101,10 @@ export class GameScene extends Phaser.Scene {
     this.entitySync = new EntitySync(this, this.worldContainer);
     this.mapVisuals.rebuild(this.world, currentMap(this.world));
 
-    this.followTarget = this.add.zone(0, 0, 1, 1);
-    this.cameras.main.startFollow(this.followTarget, false, 0.12, 0.12);
+    // Camera is driven manually (see updateCamera). Phaser's startFollow lerp
+    // never settles exactly under roundPixels, leaving a ±1px limit-cycle that
+    // makes every sprite micro-shake when the player stands still. A smoothed
+    // float scroll that we round (and snap when sub-pixel close) settles dead.
     this.snapCameraToPlayer();
 
     this.setupInput();
@@ -281,9 +285,8 @@ export class GameScene extends Phaser.Scene {
     this.fx.update(deltaMs);
     this.updateGhost();
 
-    // Camera follows the interpolated player.
-    const ps = this.entitySync.screenPos(world.player.eid, alpha);
-    this.followTarget.setPosition(this.worldContainer.x + ps.x, this.worldContainer.y + ps.y - 24);
+    // Camera follows the interpolated player (manual smoothing, integer scroll).
+    this.updateCamera(this.entitySync.screenPos(world.player.eid, alpha));
 
     // Music context, recomputed cheaply every ~15 frames.
     if (++this.musicFrame >= 15) {
@@ -357,14 +360,30 @@ export class GameScene extends Phaser.Scene {
     }
   }
 
+  /**
+   * Smoothly track the camera to centre on the player's interpolated screen
+   * position, then render with an INTEGER scroll. The float (camX/camY) is
+   * snapped to the target when within half a pixel so a stationary player
+   * yields a perfectly constant rounded scroll — no limit-cycle, no shake.
+   */
+  private updateCamera(ps: { x: number; y: number }): void {
+    const cam = this.cameras.main;
+    const tx = this.worldContainer.x + ps.x - cam.width / 2;
+    const ty = this.worldContainer.y + ps.y - 24 - cam.height / 2;
+    const LERP = 0.16;
+    this.camX = Math.abs(tx - this.camX) < 0.5 ? tx : this.camX + (tx - this.camX) * LERP;
+    this.camY = Math.abs(ty - this.camY) < 0.5 ? ty : this.camY + (ty - this.camY) * LERP;
+    cam.setScroll(Math.round(this.camX), Math.round(this.camY));
+  }
+
   private snapCameraToPlayer(): void {
     const eid = this.world.player.eid;
     const s = tileToScreen(Position.x[eid], Position.y[eid]);
     const lift = terrainLiftAt(Position.x[eid], Position.y[eid]);
-    const x = this.worldContainer.x + s.x;
-    const y = this.worldContainer.y + s.y - lift - 24;
-    this.followTarget.setPosition(x, y);
-    this.cameras.main.centerOn(x, y);
+    const cam = this.cameras.main;
+    this.camX = this.worldContainer.x + s.x - cam.width / 2;
+    this.camY = this.worldContainer.y + s.y - lift - 24 - cam.height / 2;
+    cam.setScroll(Math.round(this.camX), Math.round(this.camY));
   }
 
   /** Stereo pan for a sound cue from its camera-relative screen x. */
