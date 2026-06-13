@@ -6,7 +6,18 @@
  */
 
 import Phaser from 'phaser';
-import { BuildingDefId, DecorKind, MapId } from '@sim/ids';
+import { BuildingDefId, DecorKind, MapId, NodeKind } from '@sim/ids';
+
+/** Tree decor (and the wood node) render 1.5× scale to tower over the player. */
+const TREE_SCALE = 1.5;
+const TREE_DECOR: ReadonlySet<number> = new Set([
+  DecorKind.OAK,
+  DecorKind.BIRCH,
+  DecorKind.PINE_SNOWY,
+  DecorKind.DEAD_TREE,
+  DecorKind.CHARRED_TREE,
+  DecorKind.PALM,
+]);
 import type { Building, Decoration, MapData, ResourceNode, SimWorld } from '@sim/types';
 import { BUILDING_TABLE } from '@sim/defs/building-defs';
 import { tileToScreen } from './iso';
@@ -69,6 +80,9 @@ export class MapVisuals {
     const s = tileToScreen(dec.x, dec.y);
     const sprite = this.scene.add.image(s.x, s.y - terrainLiftAt(dec.x, dec.y), key);
     sprite.setOrigin(0.5, staticOriginY(key));
+    // Trees stand 1.5× taller — scaled about the feet origin so they stay
+    // grounded while towering over Kael.
+    if (TREE_DECOR.has(dec.kind)) sprite.setScale(TREE_SCALE);
     sprite.setDepth(s.y);
     this.container.add(sprite);
     this.decor.push({ dec, sprite, openable, openShown: open });
@@ -80,6 +94,7 @@ export class MapVisuals {
     const s = tileToScreen(node.x, node.y);
     const sprite = this.scene.add.image(s.x, s.y - terrainLiftAt(node.x, node.y), key);
     sprite.setOrigin(0.5, staticOriginY(key));
+    if (node.kind === NodeKind.TREE) sprite.setScale(TREE_SCALE); // match decor trees
     sprite.setDepth(s.y);
     this.container.add(sprite);
     this.nodes.push({ node, sprite, depletedShown: depleted });

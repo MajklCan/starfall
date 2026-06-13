@@ -5,7 +5,7 @@
  */
 
 import { getAudio, type AudioChannel } from '@render/audio';
-import { RESOURCE_COUNT, ResourceId, type ResourceIdValue } from '@sim/ids';
+import { MapId, RESOURCE_COUNT, ResourceId, type ResourceIdValue } from '@sim/ids';
 import { SAVE_KEY, saveToLocalStorage } from '@sim/save-load';
 import { enqueueInput, getWorld } from '../state';
 import { btn, controlsList, el, richText } from './dom';
@@ -97,6 +97,16 @@ export const pausePanel: PanelDef = {
       showToast('Cheat: +500 of everything (+2000 gold).');
     });
     col.appendChild(cheat);
+
+    const toBase = btn('CHEAT: TELEPORT TO BASE', 'wide dev');
+    toBase.addEventListener('click', () => {
+      const world = getWorld();
+      if (!world) return;
+      enqueueInput({ kind: 'travel', mapId: MapId.BASE });
+      panels.close();
+      showToast('Teleported to the Crash Site.');
+    });
+    col.appendChild(toBase);
 
     col.appendChild(el('div', 'sf-col-head', 'Controls'));
     col.appendChild(controlsList());

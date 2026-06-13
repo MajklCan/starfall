@@ -27,6 +27,7 @@ import {
   Rarity,
   SlotId,
   TierId,
+  TileKind,
   type EnemyKindIdValue,
   type ProjectileKindValue,
   type RarityValue,
@@ -36,7 +37,7 @@ import { ENEMY_TABLE } from './defs/enemy-defs';
 import { ITEM_TABLE } from './defs/item-defs';
 import { MAP_TABLE } from './defs/map-defs';
 import { computeDerivedStats, rollItem } from './inventory';
-import { currentMap, distSq, isWalkableTile, moveCircle } from './world';
+import { currentMap, distSq, elevAtPos, isWalkableTile, moveCircle } from './world';
 import {
   pushEcho,
   pushEvent,
@@ -323,6 +324,7 @@ export function spawnProjectile(
   ProjectileC.source[eid] = opts.source;
   ProjectileC.kindOf[eid] = opts.kind;
   ProjectileC.crit[eid] = opts.crit ? 1 : 0;
+  ProjectileC.elev0[eid] = elevAtPos(currentMap(world), x, y);
   return eid;
 }
 
@@ -339,8 +341,17 @@ export function projectileSystem(world: SimWorld): void {
     Position.x[eid] = nx;
     Position.y[eid] = ny;
 
-    // Walls (and map edges) stop projectiles.
-    if (!isWalkableTile(map, Math.floor(nx), Math.floor(ny))) {
+    // Flight obstruction. Arrows fly OVER liquids (water/lava are flat — you
+    // can shoot across a river), but a solid prop/building/border or a cliff
+    // wall ≥2 levels above the firing line stops them.
+    const ftx = Math.floor(nx);
+    const fty = Math.floor(ny);
+    const inBounds = ftx >= 0 && fty >= 0 && ftx < map.width && fty < map.height;
+    const tile = inBounds ? map.tiles[fty * map.width + ftx] : -1;
+    const overLiquid = tile === TileKind.WATER || tile === TileKind.LAVA;
+    const solidBlock = !inBounds || (!isWalkableTile(map, ftx, fty) && !overLiquid);
+    const wallBlock = inBounds && map.elevation[fty * map.width + ftx] - ProjectileC.elev0[eid] >= 2;
+    if (solidBlock || wallBlock) {
       removeEntity(world.ecs, eid);
       continue;
     }

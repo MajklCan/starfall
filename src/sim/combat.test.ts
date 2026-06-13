@@ -28,6 +28,7 @@ import {
   EnemyKindId,
   NODE_RESOURCE,
   NodeKind,
+  TileKind,
   type EnemyKindIdValue,
 } from './ids';
 import { createSimWorld, currentMap, step } from './world';
@@ -213,6 +214,39 @@ describe('projectiles', () => {
     for (let i = 0; i < 25; i++) step(world);
 
     expect(Health.hp[enemy]).toBe(30);
+    expect(projectileQuery(world.ecs).length).toBe(0);
+  });
+
+  it('flies OVER water and still hits an enemy on the far bank', () => {
+    const world = makeWorld();
+    const { x: px, y: py } = playerPos(world);
+    const map = currentMap(world);
+    // A water column between the player and the target (unwalkable, but flat).
+    const wx = Math.floor(px) + 2;
+    const idx = Math.floor(py) * map.width + wx;
+    map.tiles[idx] = TileKind.WATER;
+    map.walkability[idx] = 0;
+    const enemy = makeEnemy(world, EnemyKindId.WOLF, px + 4, py, 30);
+
+    applyShoot(world, px + 6, py);
+    for (let i = 0; i < 25; i++) step(world);
+
+    expect(Health.hp[enemy]).toBeLessThan(30); // arrow crossed the water
+    expect(projectileQuery(world.ecs).length).toBe(0);
+  });
+
+  it('stops at a cliff wall ≥2 levels above the firing line', () => {
+    const world = makeWorld();
+    const { x: px, y: py } = playerPos(world);
+    const map = currentMap(world);
+    const wallX = Math.floor(px) + 2;
+    map.elevation[Math.floor(py) * map.width + wallX] = 2; // plateau wall
+    const enemy = makeEnemy(world, EnemyKindId.WOLF, px + 4, py, 30);
+
+    applyShoot(world, px + 6, py);
+    for (let i = 0; i < 25; i++) step(world);
+
+    expect(Health.hp[enemy]).toBe(30); // wall blocked the shot
     expect(projectileQuery(world.ecs).length).toBe(0);
   });
 

@@ -76,6 +76,8 @@ export const ProjectileC = defineComponent({
   kindOf: Types.ui8,
   /** 1 = crit (player projectiles). */
   crit: Types.ui8,
+  /** Ground elevation at spawn — projectiles fly level and stop at a ≥2 rise. */
+  elev0: Types.ui8,
 });
 
 /** Brief red flash after taking damage (render reads, sim decrements). */

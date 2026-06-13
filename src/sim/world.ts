@@ -151,11 +151,17 @@ export function isWalkableTile(map: MapData, tx: number, ty: number): boolean {
 }
 
 /**
- * True if a circle at (x,y) with radius r overlaps only walkable tiles.
- * With `refElev` set, tiles more than 1 elevation step away from it count as
- * blocked too — this puts cliff collision exactly AT the wall edge: the lower
- * ground stays walkable right up to the face, and movers stop at the visible
- * cliff line instead of one tile early (no blocked rim strips anywhere).
+ * True if a circle at (x,y) with radius r is a legal standing position.
+ *
+ * Two DISTINCT rules, because they want different geometry:
+ *  - Solid tiles (water/lava/border/under solid props + buildings): circle vs
+ *    tile AABB with the full radius buffer — you cannot overlap a rock.
+ *  - Elevation edges (with `refElev` set): a CENTER-POINT test only. A cliff
+ *    is a line you stand at the lip of, not a body you bump into, so the
+ *    radius buffer must NOT apply or you stop ~⅓ tile short of every edge
+ *    (the "blocked too far from the top of the cliff" bug). You're blocked
+ *    only when your center would cross into a tile ≥2 levels from where you
+ *    stand — i.e. you can walk your feet right onto the very edge.
  */
 export function circleFree(
   map: MapData,
@@ -170,17 +176,20 @@ export function circleFree(
   const maxTy = Math.floor(y + r);
   for (let ty = minTy; ty <= maxTy; ty++) {
     for (let tx = minTx; tx <= maxTx; tx++) {
-      const open =
-        isWalkableTile(map, tx, ty) &&
-        (refElev === undefined ||
-          Math.abs(map.elevation[ty * map.width + tx] - refElev) <= 1);
-      if (open) continue;
+      if (isWalkableTile(map, tx, ty)) continue;
       // circle vs tile AABB
       const cx = Math.max(tx, Math.min(x, tx + 1));
       const cy = Math.max(ty, Math.min(y, ty + 1));
       const dx = x - cx;
       const dy = y - cy;
       if (dx * dx + dy * dy < r * r) return false;
+    }
+  }
+  if (refElev !== undefined) {
+    const cTx = Math.floor(x);
+    const cTy = Math.floor(y);
+    if (cTx >= 0 && cTy >= 0 && cTx < map.width && cTy < map.height) {
+      if (Math.abs(map.elevation[cTy * map.width + cTx] - refElev) >= 2) return false;
     }
   }
   return true;
