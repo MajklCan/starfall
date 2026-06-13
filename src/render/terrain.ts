@@ -28,9 +28,49 @@ import { PALETTE as P } from './voxel/palette';
 
 export const TERRAIN_KEY = 'terrain-current';
 export const TERRAIN_LAVA_KEY = 'terrain-current-lava';
+const DAPPLE_KEY = 'terrain-dapple';
+const DAPPLE_SIZE = 384;
 
 const HW = ISO.TILE_W / 2;
 const HH = ISO.TILE_H / 2;
+
+/**
+ * Bake one seamlessly-tiling SOFT cloud-shadow texture (map-independent). Big,
+ * gentle, low-contrast blobs — used as a slow-drifting MULTIPLY overlay over
+ * meadow/woodland so the ground has moving dappled light instead of a flat
+ * carpet. Each blob is stamped in a 3×3 wrap so the pattern tiles with no
+ * seam when scrolled. Kept deliberately faint; strength lives in the sprite
+ * alpha set by the caller.
+ */
+function ensureDappleTexture(scene: Phaser.Scene): void {
+  if (scene.textures.exists(DAPPLE_KEY)) return;
+  const g = scene.add.graphics();
+  g.setVisible(false);
+  const S = DAPPLE_SIZE;
+  let seed = 0x51ab3c;
+  const rnd = (): number => {
+    seed = (Math.imul(seed, 1103515245) + 12345) & 0x7fffffff;
+    return seed / 0x7fffffff;
+  };
+  const blobs: Array<{ x: number; y: number; r: number }> = [];
+  for (let i = 0; i < 9; i++) blobs.push({ x: rnd() * S, y: rnd() * S, r: 70 + rnd() * 80 });
+  for (const b of blobs) {
+    for (let dy = -1; dy <= 1; dy++) {
+      for (let dx = -1; dx <= 1; dx++) {
+        const cx = b.x + dx * S;
+        const cy = b.y + dy * S;
+        // Many faint concentric rings → a very soft radial falloff (no hard
+        // edge), a desaturated mid green-gray so MULTIPLY only gently dims.
+        for (let ring = 8; ring >= 1; ring--) {
+          g.fillStyle(0x6a7458, 0.03);
+          g.fillCircle(cx, cy, (b.r * ring) / 8);
+        }
+      }
+    }
+  }
+  g.generateTexture(DAPPLE_KEY, S, S);
+  g.destroy();
+}
 
 // ── Elevation sampling (shared by entities / fx / map-visuals) ──────────────
 
@@ -433,6 +473,8 @@ export interface TerrainHandle {
   sprite: Phaser.GameObjects.Image;
   /** Additive lava-glow overlay (null when the map has no lava). */
   lavaOverlay: Phaser.GameObjects.Image | null;
+  /** Drifting soft cloud-shadow overlay (meadow/woodland only; null else). */
+  dappleOverlay: Phaser.GameObjects.TileSprite | null;
 }
 
 /**
@@ -547,13 +589,23 @@ export function buildTerrain(
       g.fillStyle(top, 1);
       fillDiamond(g, sx, sy);
 
-      // 3. Hairline SE/SW edges (subtle depth read, no hard grid).
-      g.lineStyle(1, 0x000000, 0.1);
-      g.beginPath();
-      g.moveTo(sx + HW, sy);
-      g.lineTo(sx, sy + HH);
-      g.lineTo(sx - HW, sy);
-      g.strokePath();
+      // 3. Hairline SE/SW edges (subtle depth read). Skipped on the soft green
+      // biomes (grass/forest/path) — there the line reads as a hard tile grid
+      // and fights the "less pixelated, smoother" look; the drifting dapple
+      // gives those tiles their depth instead.
+      const softGround =
+        kind === TileKind.GRASS ||
+        kind === TileKind.GRASS_DARK ||
+        kind === TileKind.FOREST_FLOOR ||
+        kind === TileKind.DIRT;
+      if (!softGround) {
+        g.lineStyle(1, 0x000000, 0.1);
+        g.beginPath();
+        g.moveTo(sx + HW, sy);
+        g.lineTo(sx, sy + HH);
+        g.lineTo(sx - HW, sy);
+        g.strokePath();
+      }
 
       // 4. Per-kind speckle detail.
       drawDetail(g, kind, sx, sy, h, top);
@@ -685,7 +737,20 @@ export function buildTerrain(
   }
   lavaG.destroy();
 
-  return { sprite, lavaOverlay };
+  // Soft drifting cloud-shadow on the green biomes (meadow + woodland) — the
+  // gentle "animated, less flat" layer. Very low alpha; tuned by eye.
+  let dappleOverlay: Phaser.GameObjects.TileSprite | null = null;
+  if (map.id === MapId.BASE || map.id === MapId.WOODS) {
+    ensureDappleTexture(scene);
+    dappleOverlay = scene.add.tileSprite(-offX, -offY, texW, texH, DAPPLE_KEY);
+    dappleOverlay.setOrigin(0, 0);
+    dappleOverlay.setDepth(-999_990); // above terrain, below props/entities
+    dappleOverlay.setBlendMode(Phaser.BlendModes.MULTIPLY);
+    dappleOverlay.setAlpha(0.6);
+    container.add(dappleOverlay);
+  }
+
+  return { sprite, lavaOverlay, dappleOverlay };
 }
 
 function fillLavaDiamond(g: Phaser.GameObjects.Graphics, sx: number, sy: number): void {

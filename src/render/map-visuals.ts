@@ -203,6 +203,12 @@ export class MapVisuals {
     if (this.terrain?.lavaOverlay) {
       this.terrain.lavaOverlay.setAlpha(0.35 + 0.4 * (0.5 + 0.5 * Math.sin(timeMs / 700)));
     }
+    if (this.terrain?.dappleOverlay) {
+      // Slow diagonal drift = clouds crossing the meadow.
+      const d = this.terrain.dappleOverlay;
+      d.tilePositionX = timeMs * 0.0055;
+      d.tilePositionY = timeMs * 0.003;
+    }
   }
 
   /** Screen position of the rocket pad center (victory FX anchor). */
@@ -216,6 +222,7 @@ export class MapVisuals {
   destroyAll(): void {
     this.terrain?.sprite.destroy();
     this.terrain?.lavaOverlay?.destroy();
+    this.terrain?.dappleOverlay?.destroy();
     this.terrain = null;
     for (const d of this.decor) d.sprite.destroy();
     this.decor = [];
