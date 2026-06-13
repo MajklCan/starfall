@@ -5,7 +5,10 @@
  */
 
 import { getAudio } from '@render/audio';
-import { SAVE_KEY, SAVE_VERSION } from '@sim/save-load';
+import { readSaveMeta, type SaveMeta } from '@sim/save-load';
+import { ERA_NAMES, type EraIdValue, type MapIdValue } from '@sim/ids';
+import { MAP_TABLE } from '@sim/defs/map-defs';
+import { fmtTime } from './dom';
 import type { SimWorld } from '@sim/types';
 import { getWorld } from '../state';
 import { btn, controlsList, el } from './dom';
@@ -17,20 +20,11 @@ export function isStarted(): boolean {
   return started;
 }
 
-/** Cheap save sniff (version match) without rebuilding a whole world. */
-function hasUsableSave(): boolean {
-  try {
-    const raw = localStorage.getItem(SAVE_KEY);
-    if (!raw) return false;
-    const parsed: unknown = JSON.parse(raw);
-    return (
-      typeof parsed === 'object' &&
-      parsed !== null &&
-      (parsed as { version?: unknown }).version === SAVE_VERSION
-    );
-  } catch {
-    return false;
-  }
+/** One-line save headline: "Crash Site · Medieval Exile · Lv 1 · 19m". */
+export function saveSummary(m: SaveMeta): string {
+  const map = MAP_TABLE[m.mapId as MapIdValue]?.name ?? 'Aerthos';
+  const era = ERA_NAMES[m.era as EraIdValue] ?? 'Medieval Exile';
+  return `${map} · ${era} · Lv ${m.level} · ${fmtTime(m.playSeconds)}`;
 }
 
 export function initTitle(root: HTMLElement): void {
@@ -49,15 +43,19 @@ export function initTitle(root: HTMLElement): void {
     )
   );
 
-  // The render layer boots from the save unless ?new=1 is set.
-  const freshBoot = new URLSearchParams(location.search).has('new');
-  const continuing = !freshBoot && hasUsableSave();
+  // The render layer boots from the save unless ?new=1 is set, so when a save
+  // exists the title's CONTINUE just resumes the already-loaded world.
+  const params = new URLSearchParams(location.search);
+  const freshBoot = params.has('new');
+  const meta = freshBoot ? null : readSaveMeta();
 
   const buttons = el('div', 'sf-title-buttons');
-  const start = btn(continuing ? 'CONTINUE' : 'BEGIN', 'primary');
+  const start = btn(meta ? 'CONTINUE' : 'BEGIN', 'primary');
   start.addEventListener('click', begin);
   buttons.appendChild(start);
-  if (continuing) {
+  if (meta) {
+    // Show what CONTINUE loads back into, so it's obviously "load my game".
+    start.appendChild(el('span', 'sf-btn-sub', saveSummary(meta)));
     const fresh = btn('NEW GAME');
     fresh.addEventListener('click', () => {
       location.href = '?new=1';
@@ -71,9 +69,13 @@ export function initTitle(root: HTMLElement): void {
   card.appendChild(controlsList());
   inner.appendChild(card);
 
-  inner.appendChild(el('div', 'sf-title-foot', '· CLICK TO BEGIN ·'));
+  inner.appendChild(el('div', 'sf-title-foot', meta ? '· CLICK TO CONTINUE ·' : '· CLICK TO BEGIN ·'));
   overlay.appendChild(inner);
   root.appendChild(overlay);
+
+  // The pause-menu "LOAD LAST SAVE" navigates here with ?continue=1 — the save
+  // is already loaded at boot, so skip the splash and drop straight in.
+  if (params.get('continue') === '1' && meta) begin();
 }
 
 function begin(): void {

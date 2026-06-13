@@ -11,7 +11,7 @@
  * `typeof localStorage` check so the sim test-suite runs under plain node).
  */
 
-import { PLAYER } from '../config';
+import { PLAYER, SIM } from '../config';
 import { Health, Position, PrevPosition } from './components';
 import { BUILDING_TABLE } from './defs/building-defs';
 import {
@@ -326,6 +326,37 @@ export function loadFromLocalStorage(): SimWorld | null {
   try {
     const json = localStorage.getItem(SAVE_KEY);
     return json ? deserializeWorld(json) : null;
+  } catch {
+    return null;
+  }
+}
+
+export interface SaveMeta {
+  era: number;
+  level: number;
+  mapId: number;
+  /** Play time in seconds (tick / TICK_HZ). */
+  playSeconds: number;
+}
+
+/**
+ * Cheap headline read of the stored save WITHOUT rebuilding a whole world —
+ * for the title's CONTINUE button and the pause-menu LOAD button. Null when
+ * there is no usable (version-matching) save.
+ */
+export function readSaveMeta(): SaveMeta | null {
+  if (typeof localStorage === 'undefined') return null;
+  try {
+    const raw = localStorage.getItem(SAVE_KEY);
+    if (!raw) return null;
+    const p = JSON.parse(raw) as Partial<SaveFile>;
+    if (!p || p.version !== SAVE_VERSION) return null;
+    return {
+      era: typeof p.era === 'number' ? p.era : 0,
+      level: typeof p.player?.level === 'number' ? p.player.level : 1,
+      mapId: typeof p.mapId === 'number' ? p.mapId : 0,
+      playSeconds: typeof p.tick === 'number' ? Math.floor(p.tick / SIM.TICK_HZ) : 0,
+    };
   } catch {
     return null;
   }

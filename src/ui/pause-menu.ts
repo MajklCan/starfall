@@ -6,10 +6,11 @@
 
 import { getAudio, type AudioChannel } from '@render/audio';
 import { MapId, RESOURCE_COUNT, ResourceId, type ResourceIdValue } from '@sim/ids';
-import { SAVE_KEY, saveToLocalStorage } from '@sim/save-load';
+import { SAVE_KEY, readSaveMeta, saveToLocalStorage } from '@sim/save-load';
 import { enqueueInput, getWorld } from '../state';
 import { btn, controlsList, el, richText } from './dom';
 import { panels, type PanelDef } from './panels';
+import { saveSummary } from './title';
 import { showToast } from './toasts';
 
 function volumeRow(channel: AudioChannel): HTMLElement {
@@ -52,8 +53,40 @@ export const pausePanel: PanelDef = {
       if (!world) return;
       saveToLocalStorage(world);
       showToast('Game saved.');
+      refreshLoadButton();
     });
     col.appendChild(save);
+
+    // Load last save — reverts to the stored save (inline two-step confirm so
+    // a misclick can't wipe the current run's progress). Shows what it loads.
+    const loadWrap = el('div', 'sf-pause-ng');
+    const refreshLoadButton = (): void => {
+      loadWrap.replaceChildren();
+      const meta = readSaveMeta();
+      const load = btn('LOAD LAST SAVE', 'wide');
+      if (!meta) {
+        load.classList.add('dev');
+        (load as HTMLButtonElement).disabled = true;
+        load.appendChild(el('span', 'sf-btn-sub', 'No save yet'));
+        loadWrap.appendChild(load);
+        return;
+      }
+      load.appendChild(el('span', 'sf-btn-sub', saveSummary(meta)));
+      load.addEventListener('click', () => {
+        loadWrap.replaceChildren();
+        loadWrap.appendChild(el('span', 'sf-pause-confirm', 'Load save? Progress since your last save is lost.'));
+        const yes = btn('LOAD', 'sm');
+        yes.addEventListener('click', () => {
+          location.href = '?continue=1';
+        });
+        const no = btn('CANCEL', 'sm');
+        no.addEventListener('click', refreshLoadButton);
+        loadWrap.append(yes, no);
+      });
+      loadWrap.appendChild(load);
+    };
+    refreshLoadButton();
+    col.appendChild(loadWrap);
 
     // New game — inline two-step confirm.
     const ngWrap = el('div', 'sf-pause-ng');

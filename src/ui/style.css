@@ -812,3 +812,14 @@
 }
 .sf-cost .sf-res-icon { width: 16px; height: 13px; }
 .sf-btn.dev { opacity: 0.75; border-style: dashed; }
+
+/* Two-line button: a small dim sub-line under the label (save summaries). */
+.sf-btn-sub {
+  display: block;
+  margin-top: 3px;
+  font-size: 10px;
+  letter-spacing: 0.5px;
+  font-weight: normal;
+  opacity: 0.7;
+  text-transform: none;
+}
