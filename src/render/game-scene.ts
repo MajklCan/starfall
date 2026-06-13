@@ -76,6 +76,7 @@ export class GameScene extends Phaser.Scene {
     this.world = this.bootWorld();
     setWorld(this.world);
     installWindowApi(this.world, { getMusicState: () => this.lastMusicCtx });
+    (window as unknown as { __SCENE__?: Phaser.Scene }).__SCENE__ = this; // QA hook
 
     bakeAll(this);
     registerIconProvider((modelKind, tier) => {

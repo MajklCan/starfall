@@ -50,6 +50,8 @@ export class MapVisuals {
   private rocketStageShown = -1;
   private waystoneGlow: Phaser.GameObjects.Image | null = null;
   private staticSprites: Phaser.GameObjects.GameObject[] = [];
+  /** Trees that sway in the breeze (rotation about the trunk base). */
+  private swayers: Array<{ sprite: Phaser.GameObjects.Image; amp: number; phase: number }> = [];
 
   constructor(scene: Phaser.Scene, container: Phaser.GameObjects.Container) {
     this.scene = scene;
@@ -82,10 +84,20 @@ export class MapVisuals {
     sprite.setOrigin(0.5, staticOriginY(key));
     // Trees stand 1.5× taller — scaled about the feet origin so they stay
     // grounded while towering over Kael.
-    if (TREE_DECOR.has(dec.kind)) sprite.setScale(TREE_SCALE);
+    if (TREE_DECOR.has(dec.kind)) {
+      sprite.setScale(TREE_SCALE);
+      this.registerSwayer(sprite, dec.x, dec.y);
+    }
     sprite.setDepth(s.y);
     this.container.add(sprite);
     this.decor.push({ dec, sprite, openable, openShown: open });
+  }
+
+  /** Register a tall prop to sway; phase from position so neighbours differ. */
+  private registerSwayer(sprite: Phaser.GameObjects.Image, x: number, y: number): void {
+    const phase = ((x * 12.9898 + y * 78.233) % (Math.PI * 2) + Math.PI * 2) % (Math.PI * 2);
+    const amp = 0.028 + ((Math.floor(x * 7 + y * 13)) % 5) * 0.006; // ~1.6°–3.0°
+    this.swayers.push({ sprite, amp, phase });
   }
 
   private addNode(node: ResourceNode): void {
@@ -94,7 +106,10 @@ export class MapVisuals {
     const s = tileToScreen(node.x, node.y);
     const sprite = this.scene.add.image(s.x, s.y - terrainLiftAt(node.x, node.y), key);
     sprite.setOrigin(0.5, staticOriginY(key));
-    if (node.kind === NodeKind.TREE) sprite.setScale(TREE_SCALE); // match decor trees
+    if (node.kind === NodeKind.TREE) {
+      sprite.setScale(TREE_SCALE); // match decor trees
+      this.registerSwayer(sprite, node.x, node.y);
+    }
     sprite.setDepth(s.y);
     this.container.add(sprite);
     this.nodes.push({ node, sprite, depletedShown: depleted });
@@ -203,11 +218,21 @@ export class MapVisuals {
     if (this.terrain?.lavaOverlay) {
       this.terrain.lavaOverlay.setAlpha(0.35 + 0.4 * (0.5 + 0.5 * Math.sin(timeMs / 700)));
     }
-    if (this.terrain?.dappleOverlay) {
-      // Slow diagonal drift = clouds crossing the meadow.
-      const d = this.terrain.dappleOverlay;
-      d.tilePositionX = timeMs * 0.0055;
-      d.tilePositionY = timeMs * 0.003;
+    if (this.terrain?.dapple) {
+      // Drift each cloud-shadow blob on a gentle uniform wind, wrapping the
+      // roam window so it loops seamlessly. Plain Images = no camera jitter.
+      const d = this.terrain.dapple;
+      const t = timeMs * 0.001;
+      for (const b of d.blobs) {
+        const x = ((b.bx + d.windX * t - d.x0) % d.spanX + d.spanX) % d.spanX + d.x0;
+        const y = ((b.by + d.windY * t - d.y0) % d.spanY + d.spanY) % d.spanY + d.y0;
+        b.img.setPosition(x, y);
+      }
+    }
+    // Trees sway in the breeze — a tiny rotation about the trunk base (feet
+    // origin), out of phase per tree so the canopy ripples rather than ticks.
+    for (const s of this.swayers) {
+      s.sprite.rotation = s.amp * Math.sin(timeMs * 0.0016 + s.phase);
     }
   }
 
@@ -222,8 +247,9 @@ export class MapVisuals {
   destroyAll(): void {
     this.terrain?.sprite.destroy();
     this.terrain?.lavaOverlay?.destroy();
-    this.terrain?.dappleOverlay?.destroy();
+    if (this.terrain?.dapple) for (const b of this.terrain.dapple.blobs) b.img.destroy();
     this.terrain = null;
+    this.swayers = [];
     for (const d of this.decor) d.sprite.destroy();
     this.decor = [];
     for (const n of this.nodes) n.sprite.destroy();
