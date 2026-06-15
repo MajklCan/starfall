@@ -1,0 +1,13 @@
+node_modules
+dist
+.git
+.claude
+.env
+.env.*
+*.log
+.DS_Store
+coverage
+output
+.playwright-mcp
+tsconfig.tsbuildinfo
+.deploy-keys
