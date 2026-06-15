@@ -4,7 +4,6 @@
  * stat formatting and the global hover tooltip. Owned by the ui agent.
  */
 
-import { TIER_COLORS } from '@sim/defs/item-defs';
 import { RESOURCE_NAMES, type ResourceIdValue } from '@sim/ids';
 import type { ItemDef, ItemStats, SimWorld } from '@sim/types';
 import { getItemIcon, getTextureIcon } from '../state';
@@ -116,6 +115,7 @@ export function fmtTime(totalSeconds: number): string {
 export const STAT_ORDER: readonly (keyof ItemStats)[] = [
   'damage', 'attackSpeed', 'critChance', 'projectileSpeed',
   'armor', 'maxHp', 'moveSpeed', 'hpRegen',
+  'maxStamina', 'staminaRegen',
 ];
 
 export const STAT_LABELS: Record<keyof ItemStats, string> = {
@@ -127,9 +127,11 @@ export const STAT_LABELS: Record<keyof ItemStats, string> = {
   maxHp: 'Max HP',
   moveSpeed: 'Move speed',
   hpRegen: 'HP regen',
+  maxStamina: 'Dash stamina',
+  staminaRegen: 'Dash recovery',
 };
 
-const PCT_STATS = new Set<keyof ItemStats>(['attackSpeed', 'critChance']);
+const PCT_STATS = new Set<keyof ItemStats>(['attackSpeed', 'critChance', 'staminaRegen']);
 
 export function fmtStat(key: keyof ItemStats, v: number): string {
   if (PCT_STATS.has(key)) return `${v >= 0 ? '+' : ''}${Math.round(v * 100)}%`;
@@ -150,7 +152,12 @@ export function fmtStatDiff(key: keyof ItemStats, d: number): string {
 
 const iconCache = new Map<string, string>();
 
-export function itemIcon(def: ItemDef, borderColor: string): HTMLElement {
+/**
+ * Item icon box. `borderColor` is the frame (tier color, used everywhere for a
+ * consistent look). `rarityColor` (owned items only) adds a small corner gem
+ * marking the rolled rarity — shop items omit it since rarity isn't rolled yet.
+ */
+export function itemIcon(def: ItemDef, borderColor: string, rarityColor?: string): HTMLElement {
   const box = el('div', 'sf-icon');
   box.style.borderColor = borderColor;
   const cacheKey = `${def.modelKind}/${def.tier}`;
@@ -166,10 +173,16 @@ export function itemIcon(def: ItemDef, borderColor: string): HTMLElement {
     img.draggable = false;
     box.appendChild(img);
   } else {
-    // Provider not registered yet (or texture missing) — tier-tinted glyph.
+    // Provider not registered yet (or texture missing) — glyph matches the frame.
     const fb = el('span', 'sf-icon-fb', def.modelKind.slice(0, 2).toUpperCase());
-    fb.style.color = TIER_COLORS[def.tier];
+    fb.style.color = borderColor;
     box.appendChild(fb);
+  }
+  if (rarityColor) {
+    const gem = el('span', 'sf-icon-gem');
+    gem.style.background = rarityColor;
+    gem.style.boxShadow = `0 0 5px ${rarityColor}`;
+    box.appendChild(gem);
   }
   return box;
 }
@@ -178,9 +191,11 @@ export function itemIcon(def: ItemDef, borderColor: string): HTMLElement {
 
 const CONTROLS: ReadonlyArray<readonly [string, string]> = [
   ['WASD', 'Move'],
+  ['Space', 'Dash / dodge'],
   ['Q', 'Melee slash'],
   ['E', 'Shoot at cursor'],
-  ['1', 'Drink potion'],
+  ['1', 'Drink heal'],
+  ['2-6', 'Brews & flasks (throw at cursor)'],
   ['I / Tab', 'Inventory'],
   ['B', 'Build menu (base)'],
   ['F', 'Interact'],

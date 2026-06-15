@@ -13,11 +13,12 @@ import Phaser from 'phaser';
 import { ECONOMY, ISO, RENDER, SIM } from '../config';
 import { createSimWorld, currentMap, step } from '@sim/world';
 import type { SimEvent, SimWorld, SoundCue } from '@sim/types';
-import type { BuildingDefIdValue } from '@sim/ids';
+import type { BuildingDefIdValue, SoundCueKind } from '@sim/ids';
 import { EnemyState, MapId } from '@sim/ids';
 import { EnemyC, Position, enemyQuery } from '@sim/components';
 import { ENEMY_TABLE } from '@sim/defs/enemy-defs';
 import { BUILDING_TABLE } from '@sim/defs/building-defs';
+import { beltPotions } from '@sim/defs/potion-defs';
 import { canPlaceBuilding } from '@sim/buildings';
 import { RARITY_COLORS } from '@sim/defs/item-defs';
 import { loadFromLocalStorage, saveToLocalStorage } from '@sim/save-load';
@@ -27,6 +28,7 @@ import {
   getPlacementMode,
   registerIconProvider,
   registerTextureIconProvider,
+  setBossVisible,
   setPlacementMode,
   setWorld,
 } from '../state';
@@ -43,6 +45,11 @@ import { InspectView, inspectParam } from './inspect';
 type MoveKeys = Record<'W' | 'A' | 'S' | 'D' | 'Q' | 'E', Phaser.Input.Keyboard.Key>;
 
 const ATTACK_ANIM_HOLD_MS = 250;
+
+/** Any bow-shot cue (incl. advanced-bow variants) holds the shoot animation. */
+const SHOOT_CUES: ReadonlySet<SoundCueKind> = new Set<SoundCueKind>([
+  'bow_shoot', 'bow_plasma', 'bow_frost', 'bow_fire', 'bow_bomb', 'bow_rail',
+]);
 
 function isTextEntryActive(): boolean {
   const el = document.activeElement as HTMLElement | null;
@@ -161,10 +168,17 @@ export class GameScene extends Phaser.Scene {
     const kb = this.input.keyboard;
     if (kb) {
       this.keys = kb.addKeys('W,A,S,D,Q,E') as MoveKeys;
+      // [1] = quick-drink the best heal. [2]–[6] = the utility belt (owned buffs
+      // + thrown flasks, in catalog order); flasks lob toward the cursor.
       kb.on('keydown-ONE', () => {
         if (isTextEntryActive() || this.world.paused || this.world.victory) return;
         enqueueInput({ kind: 'usePotion' });
       });
+      const BELT_KEYS = ['keydown-TWO', 'keydown-THREE', 'keydown-FOUR', 'keydown-FIVE', 'keydown-SIX'];
+      BELT_KEYS.forEach((evt, slot) => kb.on(evt, () => this.useBeltSlot(slot)));
+      // Space = dash/dodge. Capture it so it never scrolls the page.
+      kb.addCapture('SPACE');
+      kb.on('keydown-SPACE', () => this.dash());
     }
     this.input.mouse?.disableContextMenu();
     this.input.on(Phaser.Input.Events.POINTER_DOWN, (pointer: Phaser.Input.Pointer) => {
@@ -191,8 +205,40 @@ export class GameScene extends Phaser.Scene {
       return;
     }
     if (this.world.paused || this.world.victory) return;
-    if (pointer.rightButtonDown()) enqueueInput({ kind: 'shoot', tx: t.x, ty: t.y });
-    else enqueueInput({ kind: 'slash', tx: t.x, ty: t.y });
+    const aim = this.pointerTile(pointer, true); // snap to enemy feet for combat
+    if (pointer.rightButtonDown()) enqueueInput({ kind: 'shoot', tx: aim.x, ty: aim.y });
+    else enqueueInput({ kind: 'slash', tx: aim.x, ty: aim.y });
+  }
+
+  /** Belt slot `index` (0–4 → keys 2–6): drink a buff, or lob a flask at the cursor. */
+  private useBeltSlot(index: number): void {
+    const world = this.world;
+    if (isTextEntryActive() || world.paused || world.victory) return;
+    if (world.player.respawnTicks > 0) return;
+    const def = beltPotions(world.player)[index];
+    if (!def) return;
+    if (def.kind === 'throw') {
+      const t = this.pointerTile();
+      enqueueInput({ kind: 'throwPotion', potionId: def.id, tx: t.x, ty: t.y });
+    } else {
+      enqueueInput({ kind: 'usePotionId', potionId: def.id });
+    }
+  }
+
+  /** Space pressed: dash in the WASD direction, or toward the cursor when still. */
+  private dash(): void {
+    const world = this.world;
+    if (isTextEntryActive() || world.paused || world.victory) return;
+    if (world.player.respawnTicks > 0) return;
+    const mv = this.moveVector();
+    let dx = mv.dx;
+    let dy = mv.dy;
+    if (dx === 0 && dy === 0) {
+      const t = this.pointerTile();
+      dx = t.x - Position.x[world.player.eid];
+      dy = t.y - Position.y[world.player.eid];
+    }
+    enqueueInput({ kind: 'dash', dx, dy });
   }
 
   /**
@@ -201,11 +247,18 @@ export class GameScene extends Phaser.Scene {
    * first whose terrain actually sits at that level under the cursor —
    * otherwise aiming on raised ground drifts by elevation × VPER pixels.
    */
-  private pointerTile(pointer?: Phaser.Input.Pointer): { x: number; y: number } {
+  private pointerTile(pointer?: Phaser.Input.Pointer, snapEnemy = false): { x: number; y: number } {
     const p = pointer ?? this.input.activePointer;
     const wp = p.positionToCamera(this.cameras.main) as Phaser.Math.Vector2;
     const sx = wp.x - this.worldContainer.x;
     const sy = wp.y - this.worldContainer.y;
+    // Combat aim: if the cursor is over an enemy sprite, target its FEET (the
+    // ground-circle the sim hit-tests), cancelling the iso body-height offset
+    // that otherwise sends arrows aimed at the visible body sailing past.
+    if (snapEnemy) {
+      const onEnemy = this.entitySync?.enemyTileAt(this.world, sx, sy);
+      if (onEnemy) return onEnemy;
+    }
     const map = currentMap(this.world);
     for (let lvl = 3; lvl >= 1; lvl--) {
       const t = screenToTile(sx, sy + lvl * ISO.VPER);
@@ -243,7 +296,7 @@ export class GameScene extends Phaser.Scene {
     const audio = getAudio();
 
     this.accumulatorMs += Math.min(deltaMs, 250);
-    const aim = this.pointerTile();
+    const aim = this.pointerTile(undefined, true);
     const move = this.moveVector();
     const acting = !world.paused && !world.victory && world.player.respawnTicks <= 0;
     while (this.accumulatorMs >= SIM.TICK_MS) {
@@ -267,7 +320,7 @@ export class GameScene extends Phaser.Scene {
     }
     const cues = world.soundCues.splice(0);
     for (const cue of cues) {
-      if (cue.kind === 'bow_shoot') this.shootHoldMs = ATTACK_ANIM_HOLD_MS;
+      if (SHOOT_CUES.has(cue.kind)) this.shootHoldMs = ATTACK_ANIM_HOLD_MS;
       audio.playCue(cue, this.panFor(cue));
     }
     audio.frame(deltaMs);
@@ -287,6 +340,9 @@ export class GameScene extends Phaser.Scene {
 
     // Camera follows the interpolated player (manual smoothing, integer scroll).
     this.updateCamera(this.entitySync.screenPos(world.player.eid, alpha));
+
+    // The boss HP bar shows only while the boss is actually on screen.
+    this.updateBossVisibility(world, alpha);
 
     // Music context, recomputed cheaply every ~15 frames.
     if (++this.musicFrame >= 15) {
@@ -314,7 +370,10 @@ export class GameScene extends Phaser.Scene {
           break;
         case 'slashFx':
           this.slashHoldMs = ATTACK_ANIM_HOLD_MS;
-          this.fx.slashArc(ev.x, ev.y, ev.dirX, ev.dirY);
+          this.fx.slashArc(ev.x, ev.y, ev.dirX, ev.dirY, ev.style ?? 'slash', ev.step ?? 1);
+          break;
+        case 'dash':
+          this.fx.dashStreak(ev.x, ev.y, ev.dirX, ev.dirY);
           break;
         case 'levelUp':
           this.fx.levelUpRing(playerTile.x, playerTile.y);
@@ -335,6 +394,27 @@ export class GameScene extends Phaser.Scene {
           break;
         case 'chestOpened':
           this.fx.nodePuff(ev.x, ev.y);
+          break;
+        case 'effect':
+          this.fx.statusPuff(ev.x, ev.y, ev.effect);
+          break;
+        case 'explode':
+          this.fx.explosion(ev.x, ev.y, ev.radius, ev.flavor);
+          break;
+        case 'summon':
+          this.fx.summonFlash(ev.x, ev.y);
+          break;
+        case 'telegraph':
+          this.fx.telegraph(ev.x, ev.y, ev.dirX, ev.dirY, ev.variant, ev.ticks);
+          break;
+        case 'block':
+          this.fx.blockFlash(ev.x, ev.y);
+          break;
+        case 'channel':
+          this.fx.channelRune(ev.x, ev.y, ev.progress);
+          break;
+        case 'burrow':
+          this.fx.burrowRing(ev.x, ev.y, ev.surfacing);
           break;
         case 'eraAdvanced':
           this.fx.eraFlash();
@@ -374,6 +454,32 @@ export class GameScene extends Phaser.Scene {
     this.camX = Math.abs(tx - this.camX) < 0.5 ? tx : this.camX + (tx - this.camX) * LERP;
     this.camY = Math.abs(ty - this.camY) < 0.5 ? ty : this.camY + (ty - this.camY) * LERP;
     cam.setScroll(Math.round(this.camX), Math.round(this.camY));
+  }
+
+  /**
+   * Flag the boss as on-screen when its interpolated sprite position falls
+   * within the camera view (+ a margin for its tall sprite). The HUD reads this
+   * to gate the boss bar, so the bar tracks visibility rather than mere spawn.
+   */
+  private updateBossVisibility(world: SimWorld, alpha: number): void {
+    if (world.bossEid === -1) {
+      setBossVisible(false);
+      return;
+    }
+    const ps = this.entitySync.screenPos(world.bossEid, alpha);
+    const cam = this.cameras.main;
+    const wx = this.worldContainer.x + ps.x;
+    const wy = this.worldContainer.y + ps.y;
+    const zoom = cam.zoom || 1;
+    const vw = cam.width / zoom;
+    const vh = cam.height / zoom;
+    const M = 64; // margin: the boss is tall, so reveal the bar as it edges in
+    const onScreen =
+      wx >= cam.scrollX - M &&
+      wx <= cam.scrollX + vw + M &&
+      wy >= cam.scrollY - M &&
+      wy <= cam.scrollY + vh + M;
+    setBossVisible(onScreen);
   }
 
   private snapCameraToPlayer(): void {

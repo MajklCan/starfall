@@ -1,20 +1,24 @@
 import { describe, expect, it } from 'vitest';
-import { ECONOMY, PLAYER, secondsToTicks } from '../config';
-import { Health, Position } from './components';
+import { DIFFICULTY, ECONOMY, PLAYER, secondsToTicks } from '../config';
+import { Health, Position, StatusEffect } from './components';
 import { BuildingDefId, EnemyKindId, EraId, Rarity, ResourceId, SlotId } from './ids';
 import { BOSS_UNIQUE_IDS, ITEM_TABLE } from './defs/item-defs';
+import { POTION_TABLE, addPotion, potionCount } from './defs/potion-defs';
 import {
   addToInventory,
   applyBuyItem,
   applyBuyPotion,
+  applyBuyPotionId,
   applyDropItem,
   applyEquip,
   applySellItem,
   applyUnequip,
   applyUsePotion,
+  applyUsePotionId,
   computeDerivedStats,
   rollItem,
   sellValue,
+  tickBuffs,
 } from './inventory';
 import type { SimWorld } from './types';
 import { createSimWorld } from './world';
@@ -78,14 +82,14 @@ describe('starting kit + derived stats', () => {
     expect(errors(world)).toHaveLength(0);
   });
 
-  it('floors attackSpeed at 0.4 and caps damageReduction at 0.8', () => {
+  it('floors attackSpeed at 0.4 and caps damageReduction at the armor cap', () => {
     const world = createSimWorld(7);
     world.player.inventory[0] = { uid: 9001, defId: 8, rarity: Rarity.COMMON, stats: { attackSpeed: -2 } };
     applyEquip(world, 0);
     expect(world.stats.attackSpeed).toBe(0.4);
     world.player.inventory[1] = { uid: 9002, defId: T0_ARMOR, rarity: Rarity.COMMON, stats: { armor: 100000 } };
     applyEquip(world, 1);
-    expect(world.stats.damageReduction).toBe(0.8);
+    expect(world.stats.damageReduction).toBe(DIFFICULTY.ARMOR_DR_CAP);
   });
 
   it('takes the max projectileSpeed instead of summing', () => {
@@ -205,6 +209,87 @@ describe('potions', () => {
   });
 });
 
+describe('alchemy — drink buffs', () => {
+  const RAGE_ID = 2;
+  const SWIFT_ID = 3;
+  const PANACEA_ID = 5;
+  const FIREBOMB_ID = 7;
+
+  it("a Berserker's Draught raises outgoing damage, then expires", () => {
+    const world = createSimWorld(7);
+    const baseMelee = world.stats.meleeDamage;
+    addPotion(world.player, RAGE_ID, 1);
+    applyUsePotionId(world, RAGE_ID);
+    expect(world.player.activeBuffs).toHaveLength(1);
+    expect(potionCount(world.player, RAGE_ID)).toBe(0);
+    expect(world.stats.meleeDamage).toBeGreaterThan(baseMelee);
+    expect(cues(world, 'potion')).toHaveLength(1);
+
+    const ticks = secondsToTicks(POTION_TABLE[RAGE_ID].buff!.durationS);
+    for (let i = 0; i < ticks; i++) tickBuffs(world);
+    expect(world.player.activeBuffs).toHaveLength(0);
+    expect(world.stats.meleeDamage).toBeCloseTo(baseMelee, 5);
+  });
+
+  it('a buff shares the drink cooldown and re-drinking refreshes duration', () => {
+    const world = createSimWorld(7);
+    addPotion(world.player, SWIFT_ID, 2);
+    applyUsePotionId(world, SWIFT_ID);
+    expect(potionCount(world.player, SWIFT_ID)).toBe(1);
+    applyUsePotionId(world, SWIFT_ID); // still on cooldown → blocked, not consumed
+    expect(potionCount(world.player, SWIFT_ID)).toBe(1);
+    expect(errors(world)).toHaveLength(1);
+  });
+
+  it('Panacea cleanses burn, slow and curse', () => {
+    const world = createSimWorld(7);
+    const eid = world.player.eid;
+    StatusEffect.burnTicks[eid] = 40;
+    StatusEffect.burnDps[eid] = 5;
+    StatusEffect.slowTicks[eid] = 40;
+    StatusEffect.slowMul[eid] = 0.5;
+    world.player.curseTicks = 40;
+    world.player.curseOutMul = 0.6;
+    addPotion(world.player, PANACEA_ID, 1);
+    applyUsePotionId(world, PANACEA_ID);
+    expect(StatusEffect.burnTicks[eid]).toBe(0);
+    expect(StatusEffect.slowTicks[eid]).toBe(0);
+    expect(world.player.curseTicks).toBe(0);
+    expect(world.player.curseOutMul).toBe(1);
+  });
+
+  it('refuses to drink a thrown flask (and does not consume it)', () => {
+    const world = createSimWorld(7);
+    addPotion(world.player, FIREBOMB_ID, 1);
+    applyUsePotionId(world, FIREBOMB_ID);
+    expect(errors(world)).toHaveLength(1);
+    expect(potionCount(world.player, FIREBOMB_ID)).toBe(1);
+    expect(world.player.activeBuffs).toHaveLength(0);
+  });
+});
+
+describe('alchemy — Apothecary by id', () => {
+  it('gates on the Apothecary, the era, and gold; then stocks the satchel', () => {
+    const world = createSimWorld(7);
+    world.bank[ResourceId.GOLD] = 10000;
+    const RAGE_ID = 2;
+    const HAWKEYE_ID = 6; // Electric-era
+
+    applyBuyPotionId(world, RAGE_ID); // no Apothecary
+    expect(errors(world)).toHaveLength(1);
+
+    world.buildings.push({ uid: 1, defId: BuildingDefId.APOTHECARY, x: 0, y: 0 });
+    applyBuyPotionId(world, HAWKEYE_ID); // era-locked (needs Electric)
+    expect(errors(world)).toHaveLength(2);
+
+    world.era = EraId.STEAM;
+    applyBuyPotionId(world, RAGE_ID); // unlocks in Steam
+    expect(potionCount(world.player, RAGE_ID)).toBe(1);
+    expect(world.bank[ResourceId.GOLD]).toBe(10000 - POTION_TABLE[RAGE_ID].goldCost);
+    expect(cues(world, 'buy')).toHaveLength(1);
+  });
+});
+
 describe('shop buy/sell', () => {
   it('requires a Blacksmith, era-unlocked stock, gold, and inventory space', () => {
     const world = createSimWorld(7);
@@ -306,5 +391,66 @@ describe('dropItem', () => {
     applyDropItem(world, 0); // now empty
     expect(errors(world)).toHaveLength(1);
     expect(world.groundItems).toHaveLength(1);
+  });
+});
+
+describe('dash trinkets', () => {
+  const defByName = (name: string): number => {
+    const id = ITEM_TABLE.findIndex((d) => d.name === name);
+    expect(id, name).toBeGreaterThan(0);
+    return id;
+  };
+  const dashCharges = (world: SimWorld): number =>
+    Math.floor(world.stats.maxStamina / PLAYER.DASH_STAMINA_COST);
+
+  it('a tier-4 amulet reliably enables a second dash charge', () => {
+    const world = createSimWorld(7);
+    expect(dashCharges(world)).toBe(1); // base: one dash
+    const amulet = rollItem(world, defByName('Capacitor Bank'), Rarity.COMMON);
+    addToInventory(world, amulet);
+    applyEquip(world, 0);
+    expect(world.stats.maxStamina).toBeGreaterThanOrEqual(2 * PLAYER.DASH_STAMINA_COST);
+    expect(dashCharges(world)).toBe(2); // double dash, never triple at Common
+  });
+
+  it('triple-dash needs a high-tier / high-rarity capstone (late-late game)', () => {
+    const world = createSimWorld(7);
+    const amulet = rollItem(world, defByName('Capacitor Bank'), Rarity.LEGENDARY);
+    addToInventory(world, amulet);
+    applyEquip(world, 0);
+    expect(dashCharges(world)).toBe(3); // tier-4 Legendary tops out at three
+  });
+
+  it('a tier-3 amulet never exceeds double-dash, even at Legendary (nerf guard)', () => {
+    // Twin-Cell at the best possible roll must still cap at two charges.
+    for (const seed of [1, 7, 42, 99, 1234]) {
+      const w = createSimWorld(seed);
+      const amulet = rollItem(w, defByName('Twin-Cell Amulet'), Rarity.LEGENDARY);
+      addToInventory(w, amulet);
+      applyEquip(w, 0);
+      expect(Math.floor(w.stats.maxStamina / PLAYER.DASH_STAMINA_COST)).toBeLessThanOrEqual(2);
+    }
+  });
+
+  it('a recovery ring grants stamina-regen; unequip reverts it', () => {
+    const world = createSimWorld(7);
+    expect(world.stats.staminaRegen).toBe(0);
+    const ring = rollItem(world, defByName('Quickwind Band'), Rarity.COMMON);
+    addToInventory(world, ring);
+    applyEquip(world, 0);
+    expect(world.stats.staminaRegen).toBeGreaterThan(0);
+    applyUnequip(world, SlotId.RING);
+    expect(world.stats.staminaRegen).toBe(0);
+  });
+
+  it('shrinking the pool on unequip never leaves the bar overfull', () => {
+    const world = createSimWorld(7);
+    const amulet = rollItem(world, defByName('Twin-Cell Amulet'), Rarity.COMMON);
+    addToInventory(world, amulet);
+    applyEquip(world, 0);
+    world.player.stamina = world.stats.maxStamina; // full, enlarged bar
+    applyUnequip(world, SlotId.AMULET);
+    expect(world.player.stamina).toBeLessThanOrEqual(world.stats.maxStamina);
+    expect(world.player.stamina).toBe(world.stats.maxStamina); // clamped to base max
   });
 });

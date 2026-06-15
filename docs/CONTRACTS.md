@@ -136,6 +136,25 @@ Key helpers in `world.ts` you should USE (not reimplement): `ensureMap`, `curren
   needs Blacksmith built, pay goldCost, `rollItem` (rarity luck!), to inventory.
   `applyDropItem`: to `world.groundItems` at player feet.
 
+#### Alchemy (`src/sim/defs/potion-defs.ts`) — heals, buffs, thrown flasks
+- `POTION_TABLE` (data-driven, append-only ids): `kind` ∈ heal | buff | throw.
+  The two original heals (ids 0/1) stay counted on `player.potions` /
+  `player.greaterPotions` (save compat, `legacy` field); every other potion is
+  counted in `player.potionCounts`. Helpers `potionCount` / `addPotion` route
+  both stores; `shopPotions(era)` = Apothecary stock; `beltPotions(player)` =
+  owned non-heal potions for HUD keys 2–6.
+- Buffs: timed, folded into `computeDerivedStats` from `player.activeBuffs`
+  (transient), ticked + expired by `tickBuffs` (inventory.ts, called in
+  playerSystem). `applyUsePotionId` drinks heals/buffs (shared drink cooldown);
+  cleanse strips burn/slow/curse. `applyBuyPotionId` is the generic shop buy.
+- Thrown flasks (combat.ts): `applyThrowPotion` lobs a splash projectile
+  (reuses the bomb path: burst damage + burn/slow on the first enemy or aimed
+  tile), registered in `world.thrownPotions`; on burst `potionAftermath` applies
+  knockback + drops a `GroundHazard` into `world.hazards`. `hazardSystem` ticks
+  clouds (re-apply damage/slow/burn to enemies inside, periodic `explode` FX),
+  cleared on map switch. New `ProjectileKind` FLASK_* + `HazardFlavor`
+  toxic/void. Inputs: `usePotionId`, `throwPotion`, `buyPotionId`.
+
 ### §economy (`src/sim/buildings.ts`, `src/sim/defs/building-defs.ts`)
 - BUILDING_TABLE: all 16 defs per GDD §6 (costs escalate per era; keystones expensive
   and demand multi-map resources + SCRAP). Keep `canAfford`/`spend`/`ERA_PRODUCTION_MULT`/

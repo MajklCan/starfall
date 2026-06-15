@@ -4,6 +4,8 @@ import {
   BASE_DECOR,
   DECOR_BLOCKS,
   DESERT_DECOR,
+  JUNGLE_DECOR,
+  JUNGLE_THICKET_KINDS,
   LAVA_DECOR,
   MAP_TABLE,
   NODE_MAX_HP,
@@ -14,11 +16,11 @@ import {
 
 describe('MAP_TABLE', () => {
   it('is indexed by MapIdValue with locked sizes', () => {
-    expect(MAP_TABLE.length).toBe(5);
+    expect(MAP_TABLE.length).toBe(9);
     MAP_TABLE.forEach((def, i) => expect(def.id).toBe(i as MapIdValue));
     expect(MAP_TABLE[MapId.BASE].width).toBe(48);
     expect(MAP_TABLE[MapId.BASE].height).toBe(48);
-    for (const id of [MapId.WOODS, MapId.SNOW, MapId.DESERT, MapId.LAVA]) {
+    for (const id of [MapId.WOODS, MapId.SNOW, MapId.DESERT, MapId.LAVA, MapId.MIRE, MapId.SUMMIT, MapId.CASTLE, MapId.JUNGLE]) {
       expect(MAP_TABLE[id].width).toBe(72);
       expect(MAP_TABLE[id].height).toBe(72);
       expect(MAP_TABLE[id].enemies.length).toBe(3);
@@ -59,14 +61,16 @@ describe('decor pools', () => {
   it('settlement props (CAMPFIRE/BANNER/FENCE) live only in the BASE pool', () => {
     const settlement = [DecorKind.CAMPFIRE, DecorKind.BANNER, DecorKind.FENCE];
     for (const kind of settlement) expect(BASE_DECOR).toContain(kind);
-    for (const pool of [WOODS_DECOR, SNOW_DECOR, DESERT_DECOR, LAVA_DECOR]) {
+    for (const pool of [WOODS_DECOR, SNOW_DECOR, DESERT_DECOR, LAVA_DECOR, JUNGLE_DECOR]) {
       for (const kind of settlement) expect(pool).not.toContain(kind);
     }
   });
 
-  it('thicket kinds are all walkability-blocking trees', () => {
-    expect(THICKET_KINDS.length).toBeGreaterThan(0);
-    for (const kind of THICKET_KINDS) expect(DECOR_BLOCKS.has(kind)).toBe(true);
+  it('thicket kinds are all walkability-blocking', () => {
+    for (const set of [THICKET_KINDS, JUNGLE_THICKET_KINDS]) {
+      expect(set.length).toBeGreaterThan(0);
+      for (const kind of set) expect(DECOR_BLOCKS.has(kind)).toBe(true);
+    }
   });
 });
 

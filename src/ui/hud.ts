@@ -7,12 +7,16 @@
 import { Health } from '@sim/components';
 import { ENEMY_TABLE } from '@sim/defs/enemy-defs';
 import { MAP_TABLE } from '@sim/defs/map-defs';
+import { beltPotions, potionCount, potionDef } from '@sim/defs/potion-defs';
 import { ERA_NAMES, RESOURCE_COUNT, RESOURCE_NAMES, type ResourceIdValue } from '@sim/ids';
 import type { SimWorld } from '@sim/types';
-import { PLAYER, xpForLevel } from '../config';
-import { getPlacementMode } from '../state';
+import { PLAYER, SIM, xpForLevel } from '../config';
+import { getPlacementMode, isBossVisible } from '../state';
 import { el, keyChip, resourceDot } from './dom';
 import { contextualHint } from './interact';
+
+/** Belt hotkeys 2–6 map to owned utility potions in catalog order. */
+const BELT_KEYS = ['2', '3', '4', '5', '6'];
 
 function setText(node: HTMLElement, text: string): void {
   if (node.textContent !== text) node.textContent = text;
@@ -28,11 +32,16 @@ export class Hud {
   private resIconsUpgraded = false;
   private readonly hpFill: HTMLElement;
   private readonly hpText: HTMLElement;
+  private readonly stamFill: HTMLElement;
   private readonly xpFill: HTMLElement;
   private readonly levelEl: HTMLElement;
   private readonly potionCount: HTMLElement;
   private readonly greaterWrap: HTMLElement;
   private readonly greaterCount: HTMLElement;
+  private readonly beltEl: HTMLElement;
+  private readonly buffsEl: HTMLElement;
+  private beltSig = '';
+  private buffSig = '';
   private readonly resCounts: HTMLElement[] = [];
   private readonly eraEl: HTMLElement;
   private readonly bossWrap: HTMLElement;
@@ -56,6 +65,12 @@ export class Hud {
     hpBar.append(this.hpFill, this.hpText);
     plate.appendChild(hpBar);
 
+    // Stamina (dash) bar — yellow, directly under the health bar.
+    const staminaBar = el('div', 'sf-bar stamina');
+    this.stamFill = el('div', 'sf-bar-fill stamina');
+    staminaBar.appendChild(this.stamFill);
+    plate.appendChild(staminaBar);
+
     const xpBar = el('div', 'sf-bar xp');
     this.xpFill = el('div', 'sf-bar-fill xp');
     xpBar.appendChild(this.xpFill);
@@ -72,6 +87,13 @@ export class Hud {
     this.greaterWrap.appendChild(this.greaterCount);
     potions.appendChild(this.greaterWrap);
     plate.appendChild(potions);
+
+    // Active drink-buff timers + the throw/buff belt (keys 2–6).
+    this.buffsEl = el('div', 'hud-buffs hidden');
+    plate.appendChild(this.buffsEl);
+    this.beltEl = el('div', 'hud-belt hidden');
+    plate.appendChild(this.beltEl);
+
     root.appendChild(plate);
 
     // Top-center resource bar.
@@ -107,6 +129,7 @@ export class Hud {
     const keys = el('div', 'hud-keys');
     keys.appendChild(keyChip('Q', 'Slash'));
     keys.appendChild(keyChip('E', 'Shoot'));
+    keys.appendChild(keyChip('1-6', 'Brews'));
     keys.appendChild(keyChip('I', 'Bag'));
     keys.appendChild(keyChip('B', 'Build'));
     keys.appendChild(keyChip('F', 'Use'));
@@ -141,6 +164,7 @@ export class Hud {
     const hp = Math.max(0, Math.min(maxHp, Health.hp[p.eid]));
     setWidth(this.hpFill, hp / maxHp);
     setText(this.hpText, `${Math.ceil(hp)} / ${Math.round(maxHp)}`);
+    setWidth(this.stamFill, p.stamina / Math.max(1, world.stats.maxStamina));
     setText(this.levelEl, `LV ${p.level}`);
     if (p.level >= PLAYER.LEVEL_CAP) setWidth(this.xpFill, 1);
     else setWidth(this.xpFill, p.xp / Math.max(1, xpForLevel(p.level)));
@@ -150,16 +174,54 @@ export class Hud {
     this.greaterWrap.classList.toggle('hidden', p.greaterPotions <= 0);
     setText(this.greaterCount, `×${p.greaterPotions}`);
 
+    // Active drink-buff timers (rebuilt only when the set or whole-second
+    // countdown changes — cheap and flicker-free).
+    const buffSig = p.activeBuffs.map((b) => `${b.id}:${Math.ceil(b.ticksLeft / SIM.TICK_HZ)}`).join(',');
+    if (buffSig !== this.buffSig) {
+      this.buffSig = buffSig;
+      this.buffsEl.replaceChildren();
+      for (const b of p.activeBuffs) {
+        const def = potionDef(b.id);
+        if (!def) continue;
+        const chip = el('div', 'hud-buff', `${def.label ?? def.name} ${Math.ceil(b.ticksLeft / SIM.TICK_HZ)}s`);
+        chip.style.color = def.color;
+        chip.style.borderColor = def.color;
+        this.buffsEl.appendChild(chip);
+      }
+      this.buffsEl.classList.toggle('hidden', p.activeBuffs.length === 0);
+    }
+
+    // Utility belt (keys 2–6): owned buffs + flasks, rebuilt on count change.
+    const belt = beltPotions(p);
+    const beltSig = belt.map((d) => `${d.id}:${potionCount(p, d.id)}`).join(',');
+    if (beltSig !== this.beltSig) {
+      this.beltSig = beltSig;
+      this.beltEl.replaceChildren();
+      belt.slice(0, BELT_KEYS.length).forEach((def, i) => {
+        const slot = el('div', 'hud-belt-slot');
+        const how = def.kind === 'throw' ? 'throw at cursor' : 'drink';
+        slot.title = `${def.name}${def.label ? ` — ${def.label}` : ''} (${how})`;
+        slot.appendChild(el('span', 'sf-key', BELT_KEYS[i]));
+        const flask = el('span', 'hud-belt-flask' + (def.kind === 'throw' ? ' throw' : ''));
+        flask.style.background = def.color;
+        slot.appendChild(flask);
+        slot.appendChild(el('span', 'hud-belt-count', `×${potionCount(p, def.id)}`));
+        this.beltEl.appendChild(slot);
+      });
+      this.beltEl.classList.toggle('hidden', belt.length === 0);
+    }
+
     // Resources + era.
     for (let i = 0; i < RESOURCE_COUNT; i++) {
       setText(this.resCounts[i], `${Math.floor(world.bank[i])}`);
     }
     setText(this.eraEl, ERA_NAMES[world.era]);
 
-    // Boss bar — polled from world.bossEid (events toggle it too, but the
-    // world is the source of truth across map changes and reloads).
+    // Boss bar — shown only while the boss is alive AND on screen (GameScene
+    // computes visibility), so it appears when you can see the boss rather than
+    // the instant it spawns across the map.
     const bossKind = MAP_TABLE[world.mapId]?.boss;
-    if (world.bossEid !== -1 && bossKind !== undefined) {
+    if (world.bossEid !== -1 && bossKind !== undefined && isBossVisible()) {
       this.bossWrap.classList.remove('hidden');
       setText(this.bossName, `☠ ${ENEMY_TABLE[bossKind].name}`);
       const max = Math.max(1, Health.max[world.bossEid]);

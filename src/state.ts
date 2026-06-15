@@ -85,3 +85,19 @@ export function setPlacementMode(defId: number | null): void {
 export function getPlacementMode(): number | null {
   return placementDefId;
 }
+
+/**
+ * Boss on-screen flag: GameScene computes whether the live boss is within the
+ * camera view each frame; the HUD shows the boss bar only while it's true, so
+ * the bar appears when you can actually see the boss (not the moment it spawns
+ * across the map).
+ */
+let bossVisible = false;
+
+export function setBossVisible(v: boolean): void {
+  bossVisible = v;
+}
+
+export function isBossVisible(): boolean {
+  return bossVisible;
+}

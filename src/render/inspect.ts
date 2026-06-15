@@ -6,7 +6,7 @@
  */
 
 import { RENDER } from '../config';
-import { ENTITY_ENTRIES } from './voxel/manifest';
+import { ENTITY_ENTRIES, staticOriginY } from './voxel/manifest';
 import { FACINGS_8 } from './voxel/model-types';
 
 export function inspectParam(): string | null {
@@ -21,6 +21,10 @@ export class InspectView {
   constructor(scene: Phaser.Scene, key: string) {
     this.scene = scene;
     scene.cameras.main.setBackgroundColor(0x3c3c46);
+    if (key === 'row' || key.startsWith('row-')) {
+      this.showRow(key);
+      return;
+    }
     const entityIdx = ENTITY_ENTRIES.findIndex((e) => e.keyPrefix === key);
     if (entityIdx >= 0) {
       this.index = entityIdx;
@@ -83,6 +87,44 @@ export class InspectView {
         root.add(img);
       });
     });
+  }
+
+  /**
+   * ?inspect=row[-N] — QA harness for per-tile decor continuity. Lays a run of
+   * the decor sprite (default vx-decor-32, the curtain wall) along BOTH iso
+   * screen axes (+x = down-right, +y = down-left) at real 1× scale and a zoom,
+   * on a grass-green field so any seam between segments shows through. This is
+   * the deterministic way to verify a wall reads as ONE continuous barrier.
+   */
+  private showRow(rawKey: string): void {
+    const root = this.reset();
+    const suffix = rawKey.replace(/^row-?/, '') || '32';
+    const key = suffix.startsWith('vx-') ? suffix : `vx-decor-${suffix}`;
+    this.scene.cameras.main.setBackgroundColor(0x5f8f4a); // grass so gaps are obvious
+    if (!this.scene.textures.exists(key)) {
+      this.showMissing(key);
+      return;
+    }
+    // Directional decor (walls) carry a `-ns` variant for the down-left run.
+    const keyNS = this.scene.textures.exists(`${key}-ns`) ? `${key}-ns` : key;
+    const run = (useKey: string, cx: number, cy: number, dx: number, dy: number, n: number, scale: number): void => {
+      const oy = staticOriginY(useKey);
+      for (let i = 0; i < n; i++) {
+        const img = this.scene.add.image(cx + i * dx * scale, cy + i * dy * scale, useKey);
+        img.setOrigin(0.5, oy);
+        img.setScale(scale);
+        img.setDepth(i); // later (further down-screen) draws on top, as on the map
+        root.add(img);
+      }
+    };
+    this.label(root, RENDER.WIDTH * 0.27, 60, `${key}  +x run (down-right) @1×`, 14);
+    run(key, RENDER.WIDTH * 0.2, 110, 32, 16, 9, 1);
+    this.label(root, RENDER.WIDTH * 0.73, 60, `${keyNS}  +y run (down-left) @1×`, 14);
+    run(keyNS, RENDER.WIDTH * 0.8, 110, -32, 16, 9, 1);
+    this.label(root, RENDER.WIDTH * 0.27, 320, '+x run @2.4×', 14);
+    run(key, RENDER.WIDTH * 0.16, 380, 32, 16, 6, 2.4);
+    this.label(root, RENDER.WIDTH * 0.73, 320, '+y run @2.4×', 14);
+    run(keyNS, RENDER.WIDTH * 0.84, 380, -32, 16, 6, 2.4);
   }
 
   private showStatic(key: string): void {

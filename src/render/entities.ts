@@ -13,6 +13,7 @@ import {
   Position,
   PrevPosition,
   ProjectileC,
+  StatusEffect,
   enemyQuery,
   projectileQuery,
 } from '@sim/components';
@@ -34,6 +35,14 @@ export interface PlayerAnimState {
 
 /** Screen-space angle of tile +x — projectile models point voxel +x. */
 const TILE_X_SCREEN_ANGLE = Math.atan2(ISO.TILE_H / 2, ISO.TILE_W / 2);
+
+/**
+ * Fraction of a sprite's width used for cursor-over-enemy aim picking. The full
+ * baked silhouette is inflated by spears/wings/iso-skew; testing the central
+ * band keeps aim from snapping onto an enemy when the cursor is over an
+ * outstretched limb rather than the body.
+ */
+const AIM_PICK_WIDTH_FRAC = 0.7;
 
 function rarityTint(rarity: number): number {
   const hex = RARITY_COLORS[rarity as keyof typeof RARITY_COLORS] ?? '#c8c8c8';
@@ -71,6 +80,35 @@ export class EntitySync {
     const y = PrevPosition.y[eid] + (Position.y[eid] - PrevPosition.y[eid]) * alpha;
     const s = tileToScreen(x, y);
     return { x: s.x, y: s.y - terrainLiftSmooth(x, y) };
+  }
+
+  /**
+   * Feet tile of the enemy sprite currently under the cursor (given in
+   * container-local screen coords), or null. Aim uses this so that pointing at
+   * an enemy's BODY targets the FEET ground-circle the sim actually hit-tests —
+   * fixing the iso vertical offset (sprites are anchored ~0.85 down, so the body
+   * is drawn well up-screen from its ground hit-point and a naive cursor→ground
+   * projection lands a tile or more past the enemy). Picks the frontmost
+   * (highest-depth) enemy when several overlap.
+   */
+  enemyTileAt(world: SimWorld, sx: number, sy: number): { x: number; y: number } | null {
+    let bestEid = -1;
+    let bestDepth = -Infinity;
+    for (const eid of enemyQuery(world.ecs)) {
+      const sprite = this.sprites.get(eid);
+      if (!sprite || !sprite.visible) continue;
+      const halfW = (sprite.displayWidth * AIM_PICK_WIDTH_FRAC) / 2;
+      if (sx < sprite.x - halfW || sx > sprite.x + halfW) continue;
+      const top = sprite.y - sprite.originY * sprite.displayHeight;
+      const bottom = sprite.y + (1 - sprite.originY) * sprite.displayHeight;
+      if (sy < top || sy > bottom) continue;
+      if (sprite.depth > bestDepth) {
+        bestDepth = sprite.depth;
+        bestEid = eid;
+      }
+    }
+    if (bestEid < 0) return null;
+    return { x: Position.x[bestEid], y: Position.y[bestEid] };
   }
 
   /** Ground-plane screen y (no elevation lift) — used for depth sorting. */
@@ -123,6 +161,8 @@ export class EntitySync {
     sprite.setDepth(this.groundDepth(eid, alpha));
     sprite.setVisible(world.player.respawnTicks <= 0);
     this.applyHurtFlash(sprite, eid, 0xff6060);
+    // Dodge i-frames: flicker translucent so the dash reads as invulnerable.
+    sprite.setAlpha(world.player.iframeTicks > 0 ? (world.tick % 2 === 0 ? 0.45 : 0.85) : 1);
   }
 
   private syncEnemies(world: SimWorld, alpha: number): void {
@@ -182,6 +222,11 @@ export class EntitySync {
       const sdx = (dx - dy) * (ISO.TILE_W / 2);
       const sdy = (dx + dy) * (ISO.TILE_H / 2);
       sprite.setRotation(Math.atan2(sdy, sdx) - TILE_X_SCREEN_ANGLE);
+      // Telegraph carried status: burn → ember, slow → frost. Lets the player
+      // read which incoming shots will chill/ignite and dodge accordingly.
+      if (ProjectileC.burnTicks[eid] > 0) sprite.setTint(0xff9a4a);
+      else if (ProjectileC.slowTicks[eid] > 0) sprite.setTint(0x9fe8ff);
+      else sprite.clearTint();
     }
   }
 
@@ -190,10 +235,13 @@ export class EntitySync {
     if (ticks > 0 && ticks % 2 === 1) {
       // Phaser 4: tint-fill = setTint + FILL tint mode.
       sprite.setTint(color).setTintMode(Phaser.TintModes.FILL);
-    } else {
-      sprite.clearTint();
-      sprite.setTintMode(Phaser.TintModes.MULTIPLY);
+      return;
     }
+    // Status tints (multiply): burning reads ember, chilled reads frost-blue.
+    sprite.setTintMode(Phaser.TintModes.MULTIPLY);
+    if (StatusEffect.burnTicks[eid] > 0) sprite.setTint(0xff8a4a);
+    else if (StatusEffect.slowTicks[eid] > 0) sprite.setTint(0x8fd4ff);
+    else sprite.clearTint();
   }
 
   private syncGroundItems(world: SimWorld): void {

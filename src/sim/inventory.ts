@@ -7,11 +7,11 @@
  * Health.hp to the new max, and push their cue.
  */
 
-import { ECONOMY, PLAYER, secondsToTicks } from '../config';
-import { Health, Position } from './components';
+import { DIFFICULTY, ECONOMY, EFFECTS, PLAYER, secondsToTicks } from '../config';
+import { Health, Position, StatusEffect } from './components';
 import {
   BuildingDefId,
-  EraId,
+  ERA_NAMES,
   RARITY_MULT,
   RARITY_NAMES,
   Rarity,
@@ -24,16 +24,77 @@ import {
   pushEvent,
   pushSoundCue,
   type DerivedStats,
+  type ItemDef,
   type ItemInstance,
   type ItemStats,
   type PartialItemStats,
   type SimWorld,
+  type WeaponRuntimeFx,
 } from './types';
 import { ITEM_TABLE, START_BOW_ID, START_SWORD_ID, sellValue } from './defs/item-defs';
+import {
+  POTION_GREATER_HEALTH_ID,
+  POTION_HEALTH_ID,
+  addPotion,
+  potionCount,
+  potionDef,
+} from './defs/potion-defs';
 
 export { sellValue };
 
 // ── Derived stats ───────────────────────────────────────────────────────────
+
+/** A weapon/bow with no `weapon` block behaves vanilla — neutral mechanics. */
+function neutralFx(): WeaponRuntimeFx {
+  return {
+    splashRadius: 0,
+    splashDamageFrac: 0,
+    slowMul: 1,
+    slowTicks: 0,
+    burnDps: 0,
+    burnTicks: 0,
+    pierce: 0,
+    multishot: 1,
+    spreadRad: 0,
+    projectileKind: -1,
+    shotSpeed: 0,
+    attackStyle: 'slash',
+    comboLength: 1,
+    label: '',
+  };
+}
+
+/**
+ * Resolve an advanced weapon's `weapon` block into concrete sim numbers.
+ * Burn dps scales with the equipped weapon's resolved damage so it keeps pace
+ * with the player's power curve. `damage` is the slot's final damage stat.
+ */
+function resolveWeaponFx(def: ItemDef | undefined, damage: number): WeaponRuntimeFx {
+  const fx = neutralFx();
+  const w = def?.weapon;
+  if (!w) return fx;
+  if (w.slow) {
+    fx.slowMul = w.slow.mul;
+    fx.slowTicks = secondsToTicks(w.slow.durationS);
+  }
+  if (w.burn) {
+    fx.burnDps = Math.max(0, damage * w.burn.dpsFrac);
+    fx.burnTicks = secondsToTicks(w.burn.durationS);
+  }
+  if (w.splashRadius && w.splashRadius > 0) {
+    fx.splashRadius = w.splashRadius;
+    fx.splashDamageFrac = w.splashDamageFrac ?? EFFECTS.DEFAULT_SPLASH_FRAC;
+  }
+  fx.pierce = w.pierce ?? 0;
+  fx.multishot = Math.max(1, w.multishot ?? 1);
+  fx.spreadRad = w.spreadRad ?? 0;
+  fx.projectileKind = w.projectileKind ?? -1;
+  fx.shotSpeed = w.shotSpeed ?? 0;
+  fx.attackStyle = w.attackStyle ?? 'slash';
+  fx.comboLength = Math.max(1, w.comboLength ?? 1);
+  fx.label = w.label ?? '';
+  return fx;
+}
 
 /** base (config.PLAYER) + level bonuses + equipped item stats. */
 export function computeDerivedStats(world: SimWorld): DerivedStats {
@@ -48,6 +109,8 @@ export function computeDerivedStats(world: SimWorld): DerivedStats {
   let critChance = PLAYER.BASE_CRIT;
   let armor = 0;
   let projectileSpeed: number = PLAYER.PROJECTILE_BASE_SPEED;
+  let maxStamina = PLAYER.BASE_MAX_STAMINA;
+  let staminaRegen = 0;
 
   for (let slot = 0; slot < p.equipment.length; slot++) {
     const item = p.equipment[slot];
@@ -65,7 +128,32 @@ export function computeDerivedStats(world: SimWorld): DerivedStats {
     if (s.maxHp) maxHp += s.maxHp;
     if (s.moveSpeed) moveSpeed += s.moveSpeed;
     if (s.hpRegen) hpRegen += s.hpRegen;
+    if (s.maxStamina) maxStamina += s.maxStamina;
+    if (s.staminaRegen) staminaRegen += s.staminaRegen;
   }
+
+  // Active drink buffs stack on top of gear. Damage is a multiplier (applied
+  // last); everything else is additive into the same accumulators as gear.
+  let damageMul = 1;
+  for (const buff of p.activeBuffs) {
+    const b = potionDef(buff.id)?.buff;
+    if (!b) continue;
+    if (b.damageMul) damageMul *= b.damageMul;
+    if (b.attackSpeedAdd) attackSpeedBonus += b.attackSpeedAdd;
+    if (b.critAdd) critChance += b.critAdd;
+    if (b.moveSpeedAdd) moveSpeed += b.moveSpeedAdd;
+    if (b.armorAdd) armor += b.armorAdd;
+    if (b.hpRegenAdd) hpRegen += b.hpRegenAdd;
+    if (b.projectileSpeedAdd) projectileSpeed += b.projectileSpeedAdd;
+    if (b.staminaRegenAdd) staminaRegen += b.staminaRegenAdd;
+  }
+  meleeDamage *= damageMul;
+  rangedDamage *= damageMul;
+
+  const weaponDef = p.equipment[SlotId.WEAPON]
+    ? ITEM_TABLE[p.equipment[SlotId.WEAPON]!.defId]
+    : undefined;
+  const bowDef = p.equipment[SlotId.BOW] ? ITEM_TABLE[p.equipment[SlotId.BOW]!.defId] : undefined;
 
   return {
     maxHp,
@@ -75,12 +163,16 @@ export function computeDerivedStats(world: SimWorld): DerivedStats {
     rangedDamage,
     attackSpeed: Math.max(0.4, 1 + attackSpeedBonus),
     critChance: Math.min(1, critChance),
-    damageReduction: Math.min(0.8, armor / (armor + 50)),
+    damageReduction: Math.min(DIFFICULTY.ARMOR_DR_CAP, armor / (armor + 50)),
     projectileSpeed,
+    maxStamina,
+    staminaRegen,
+    meleeEffect: resolveWeaponFx(weaponDef, meleeDamage),
+    rangedEffect: resolveWeaponFx(bowDef, rangedDamage),
   };
 }
 
-/** Recompute world.stats and clamp player hp to the (possibly lower) new max. */
+/** Recompute world.stats and clamp player hp + stamina to the new maxes. */
 function refreshStats(world: SimWorld): void {
   world.stats = computeDerivedStats(world);
   const eid = world.player.eid;
@@ -88,6 +180,8 @@ function refreshStats(world: SimWorld): void {
     Health.max[eid] = world.stats.maxHp;
     if (Health.hp[eid] > world.stats.maxHp) Health.hp[eid] = world.stats.maxHp;
   }
+  // Unequipping a stamina trinket shrinks the pool — never leave the bar overfull.
+  if (world.player.stamina > world.stats.maxStamina) world.player.stamina = world.stats.maxStamina;
 }
 
 function fail(world: SimWorld, text: string): void {
@@ -101,12 +195,14 @@ function hasBuilt(world: SimWorld, defId: number): boolean {
 
 // ── Rolling ─────────────────────────────────────────────────────────────────
 
-/** Fixed iteration order keeps rolls deterministic for a given rng state. */
+/** Fixed iteration order keeps rolls deterministic for a given rng state.
+ *  New keys appended at the END so existing items' rolls stay byte-identical. */
 const STAT_KEYS: readonly (keyof ItemStats)[] = [
   'damage', 'attackSpeed', 'critChance', 'projectileSpeed',
   'armor', 'maxHp', 'moveSpeed', 'hpRegen',
+  'maxStamina', 'staminaRegen',
 ];
-const INT_STATS: ReadonlySet<keyof ItemStats> = new Set(['damage', 'armor', 'maxHp']);
+const INT_STATS: ReadonlySet<keyof ItemStats> = new Set(['damage', 'armor', 'maxHp', 'maxStamina']);
 
 /** Drop/shop rarity weights: Common/Rare/Epic/Legendary. */
 function rollRarity(world: SimWorld): RarityValue {
@@ -208,6 +304,77 @@ export function applyUsePotion(world: SimWorld): void {
   pushSoundCue(world, 'potion');
 }
 
+/**
+ * Drink a SPECIFIC potion by id (HUD belt). Heals restore HP; buffs apply a
+ * timed enhancement. Thrown flasks can't be drunk — that's applyThrowPotion.
+ * Shares the drink cooldown with applyUsePotion.
+ */
+export function applyUsePotionId(world: SimWorld, id: number): void {
+  const p = world.player;
+  const def = potionDef(id);
+  if (!def) return fail(world, 'Unknown brew.');
+  if (def.kind === 'throw') return fail(world, `${def.name} is for throwing — aim and hurl it.`);
+  if (p.potionCd > 0) return fail(world, 'Potion still settling.');
+  if (potionCount(p, id) <= 0) return fail(world, `No ${def.name} left.`);
+
+  addPotion(p, id, -1);
+  p.potionCd = secondsToTicks(PLAYER.POTION_COOLDOWN_S);
+
+  if (def.kind === 'heal') {
+    Health.hp[p.eid] = Math.min(world.stats.maxHp, Health.hp[p.eid] + (def.heal ?? 0));
+    pushSoundCue(world, 'potion');
+    return;
+  }
+  applyBuff(world, def.id);
+}
+
+/** Apply (or refresh) a drink buff; recompute stats. Cleanse strips debuffs. */
+function applyBuff(world: SimWorld, id: number): void {
+  const p = world.player;
+  const def = potionDef(id);
+  const b = def?.buff;
+  if (!b) return;
+
+  if (b.cleanse) {
+    const eid = p.eid;
+    StatusEffect.slowTicks[eid] = 0;
+    StatusEffect.slowMul[eid] = 1;
+    StatusEffect.burnTicks[eid] = 0;
+    StatusEffect.burnDps[eid] = 0;
+    p.curseTicks = 0;
+    p.curseOutMul = 1;
+  }
+
+  const ticks = secondsToTicks(b.durationS);
+  const existing = p.activeBuffs.find((a) => a.id === id);
+  if (existing) existing.ticksLeft = Math.max(existing.ticksLeft, ticks);
+  else p.activeBuffs.push({ id, ticksLeft: ticks });
+
+  refreshStats(world);
+  pushSoundCue(world, 'potion');
+  // Green power-up shimmer + a name toast so the buff reads clearly.
+  pushEvent(world, { kind: 'effect', x: Position.x[p.eid], y: Position.y[p.eid], effect: 'heal', target: 'player' });
+  pushEvent(world, { kind: 'toast', text: `${def!.name} — ${def!.label ?? 'buff'} active` });
+}
+
+/**
+ * Tick down active drink buffs (called from playerSystem each tick). Recomputes
+ * world.stats only when one actually expires, so it's cheap on idle frames.
+ */
+export function tickBuffs(world: SimWorld): void {
+  const buffs = world.player.activeBuffs;
+  if (buffs.length === 0) return;
+  let expired = false;
+  for (const buff of buffs) {
+    if (buff.ticksLeft > 0) buff.ticksLeft--;
+    if (buff.ticksLeft <= 0) expired = true;
+  }
+  if (expired) {
+    world.player.activeBuffs = buffs.filter((b) => b.ticksLeft > 0);
+    refreshStats(world);
+  }
+}
+
 // ── Shop ────────────────────────────────────────────────────────────────────
 
 /** Buy from the Blacksmith. The instance still ROLLS rarity — shop gambling. */
@@ -246,22 +413,28 @@ export function applySellItem(world: SimWorld, invIdx: number): void {
   pushEvent(world, { kind: 'toast', text: `Sold ${def.name} for ${value} gold` });
 }
 
-/** Buy a potion at the Apothecary (greater requires the Electric era). */
-export function applyBuyPotion(world: SimWorld, greater: boolean): void {
+/** Buy any potion at the Apothecary by id (era-gated, paid in gold). */
+export function applyBuyPotionId(world: SimWorld, id: number): void {
   if (!hasBuilt(world, BuildingDefId.APOTHECARY)) {
     return fail(world, 'Build an Apothecary first.');
   }
-  if (greater && world.era < EraId.ELECTRIC) {
-    return fail(world, 'Greater potions unlock in the Electric era.');
+  const def = potionDef(id);
+  if (!def) return fail(world, 'Not in stock.');
+  if (world.era < def.eraRequired) {
+    return fail(world, `${def.name} unlocks in the ${ERA_NAMES[def.eraRequired]}.`);
   }
-  const price = greater ? ECONOMY.GREATER_POTION_COST : ECONOMY.POTION_COST;
-  if (world.bank[ResourceId.GOLD] < price) {
+  if (world.bank[ResourceId.GOLD] < def.goldCost) {
     return fail(world, 'Not enough gold.');
   }
-  world.bank[ResourceId.GOLD] -= price;
-  if (greater) world.player.greaterPotions++;
-  else world.player.potions++;
+  world.bank[ResourceId.GOLD] -= def.goldCost;
+  addPotion(world.player, id, 1);
   pushSoundCue(world, 'buy');
+  pushEvent(world, { kind: 'toast', text: `Bought ${def.name}` });
+}
+
+/** Legacy bridge: buy basic / greater heal (kept for old input + tests). */
+export function applyBuyPotion(world: SimWorld, greater: boolean): void {
+  applyBuyPotionId(world, greater ? POTION_GREATER_HEALTH_ID : POTION_HEALTH_ID);
 }
 
 // ── Drop ────────────────────────────────────────────────────────────────────

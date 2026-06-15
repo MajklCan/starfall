@@ -24,6 +24,7 @@
 import { secondsToTicks } from '../config';
 import {
   DecorKind,
+  EnemyKindId,
   NodeKind,
   TileKind,
   type DecorKindValue,
@@ -38,12 +39,17 @@ import {
   DECOR_BLOCKS,
   DENSE_DECOR,
   DENSE_SPACING,
+  CASTLE_DECOR,
   DESERT_DECOR,
+  JUNGLE_DECOR,
+  JUNGLE_THICKET_KINDS,
   LAVA_DECOR,
   MAP_TABLE,
+  MIRE_DECOR,
   NODE_MAX_HP,
   SNOW_DECOR,
   SOLID_SPACING,
+  SUMMIT_DECOR,
   THICKET_KINDS,
   WOODS_DECOR,
 } from './defs/map-defs';
@@ -781,75 +787,15 @@ function mixKinds(def: MapDef, count: number): EnemyKindIdValue[] {
   return [a, a, b, b, c, c].slice(0, count);
 }
 
-function placeSpawners(
+
+/** Woods/jungle: contiguous tree-wall lines — soft barriers that dress the map.
+ *  `kinds` defaults to the temperate THICKET_KINDS; jungle passes its own. */
+function thicketWalls(
   ctx: Ctx,
-  kinds: readonly EnemyKindIdValue[],
+  walls: number,
   clear: readonly Circle[],
-  regions?: Regions
-): SpawnerZone[] {
-  const zones: SpawnerZone[] = [];
-  const tiers: [number, boolean][] = [
-    [16, true],
-    [11, true],
-    [7, false],
-  ];
-  for (let zi = 0; zi < kinds.length; zi++) {
-    const kind = kinds[zi];
-    const region = regions ? regions.ids[zi % regions.ids.length] : -1;
-    let spot: Pt | null = null;
-    for (const [minDist, useRegion] of tiers) {
-      for (let attempt = 0; attempt < 80 && !spot; attempt++) {
-        const t = candidate(ctx, {});
-        if (!canPlaceAt(ctx, t, clear, 1.0)) continue;
-        if (useRegion && region >= 0 && regions && regions.labels[t.y * ctx.w + t.x] !== region) continue;
-        let spread = true;
-        for (const z of zones) {
-          const dx = z.x - (t.x + 0.5);
-          const dy = z.y - (t.y + 0.5);
-          if (dx * dx + dy * dy < minDist * minDist) {
-            spread = false;
-            break;
-          }
-        }
-        if (spread) spot = t;
-      }
-      if (spot) break;
-    }
-    if (!spot) spot = fallbackTile(ctx, clear, 1.0);
-    if (!spot) continue;
-    zones.push({
-      x: spot.x + 0.5,
-      y: spot.y + 0.5,
-      radius: 4 + ctx.rng.next() * 2,
-      enemyKind: kind,
-      maxAlive: 3 + ctx.rng.int(3),
-      respawnTicks: secondsToTicks(8 + ctx.rng.next() * 7),
-      cooldown: 0,
-      alive: [],
-    });
-  }
-  return zones;
-}
-
-/** Wild-map loot containers: 6 crates + 4–6 chests, one chest by the arena. */
-function placeContainers(ctx: Ctx, clear: readonly Circle[], bossArena: Pt): void {
-  let bossChest = false;
-  for (let attempt = 0; attempt < 60 && !bossChest; attempt++) {
-    const t = candidate(ctx, { near: { x: bossArena.x, y: bossArena.y, rMin: 2, rMax: 4 } });
-    if (!canPlaceAt(ctx, t, clear, SOLID_SPACING)) continue;
-    addDecor(ctx, DecorKind.CHEST, t.x, t.y);
-    bossChest = true;
-  }
-  if (!bossChest) {
-    const t = fallbackTile(ctx, clear, 1.0);
-    if (t) addDecor(ctx, DecorKind.CHEST, t.x, t.y);
-  }
-  placeDecorExact(ctx, DecorKind.CHEST, 3 + ctx.rng.int(3), clear);
-  placeDecorExact(ctx, DecorKind.CRATE, 6, clear);
-}
-
-/** Woods: contiguous tree-wall lines — soft barriers that dress the map. */
-function thicketWalls(ctx: Ctx, walls: number, clear: readonly Circle[]): void {
+  kinds: readonly DecorKindValue[] = THICKET_KINDS
+): void {
   const { rng, w, h } = ctx;
   for (let k = 0; k < walls; k++) {
     const x0 = 6 + rng.int(w - 12);
@@ -865,7 +811,7 @@ function thicketWalls(ctx: Ctx, walls: number, clear: readonly Circle[]): void {
       if (ctx.walk[ty * w + tx] !== 1) continue;
       if (inClear(clear, tx + 0.5, ty + 0.5)) continue;
       if (!spacingOk(ctx, tx + 0.5, ty + 0.5, 0.95)) continue;
-      addDecor(ctx, THICKET_KINDS[rng.int(THICKET_KINDS.length)], tx, ty);
+      addDecor(ctx, kinds[rng.int(kinds.length)], tx, ty);
     }
   }
 }
@@ -984,6 +930,309 @@ function ensureConnectivity(
     if (reached[ty * ctx.w + tx] === 1) continue;
     carveTo(ctx, tx, ty, reached, carveTile);
     reached = floodFrom(ctx, spawn.x, spawn.y);
+  }
+}
+
+// ── Whole-map traversability (wild maps): no stranded ground ────────────────
+
+/**
+ * Label EVERY walkable tile into edge-rule regions (walkable AND |Δelev| ≤ 1
+ * between neighbours — identical to floodFrom / world.moveCircle). Because the
+ * rule matches the flood, each region IS a reachability component: the region
+ * containing the spawn is exactly the reachable set, every other region is
+ * stranded ground with no legal route in.
+ */
+function labelAllRegions(ctx: Ctx): { labels: Int32Array; sizes: number[] } {
+  const { w, h, walk, elev } = ctx;
+  const labels = new Int32Array(w * h).fill(-1);
+  const queue = new Int32Array(w * h);
+  const sizes: number[] = [];
+  for (let start = 0; start < walk.length; start++) {
+    if (walk[start] !== 1 || labels[start] !== -1) continue;
+    const id = sizes.length;
+    let head = 0;
+    let tail = 0;
+    queue[tail++] = start;
+    labels[start] = id;
+    let size = 0;
+    while (head < tail) {
+      const i = queue[head++];
+      size++;
+      const x = i % w;
+      const y = (i / w) | 0;
+      for (const n of [x > 0 ? i - 1 : -1, x < w - 1 ? i + 1 : -1, y > 0 ? i - w : -1, y < h - 1 ? i + w : -1]) {
+        if (n < 0 || walk[n] !== 1 || labels[n] !== -1) continue;
+        const d = elev[i] - elev[n];
+        if (d > 1 || d < -1) continue;
+        labels[n] = id;
+        queue[tail++] = n;
+      }
+    }
+    sizes.push(size);
+  }
+  return { labels, sizes };
+}
+
+/** Make a tile solid scenery; drop any decoration that was sitting on it. */
+function sealTile(ctx: Ctx, i: number): void {
+  if (ctx.walk[i] !== 1 || ctx.noCarve[i]) return;
+  ctx.walk[i] = 0;
+  const x = i % ctx.w;
+  const y = (i / ctx.w) | 0;
+  for (let k = ctx.decorations.length - 1; k >= 0; k--) {
+    const d = ctx.decorations[k];
+    if (Math.floor(d.x) === x && Math.floor(d.y) === y) ctx.decorations.splice(k, 1);
+  }
+}
+
+/**
+ * Carve the LEAST-DISTURBING corridor from (tx,ty) back to the reached set: a
+ * visible ramp where it climbs a cliff, a bridge where it spans a liquid
+ * channel. The route is a carve-minimizing search (Dijkstra) — gliding over
+ * already-walkable, legal-step ground is nearly free, while opening a wall or
+ * cutting a cliff is expensive — so a stranded region is rejoined through the
+ * nearest EXISTING gap/pass and the barrier structure (canyons, rivers, ramps)
+ * stays intact instead of getting a fresh hole punched mid-wall. Only the tiles
+ * actually cut are widened to 3, so the breach reads as a built pass, not a
+ * one-tile gash; the long glide over open ground stays slim. Returns false only
+ * if walled off by noCarve (cannot happen for interior tiles).
+ */
+function carveCorridorTo(
+  ctx: Ctx,
+  tx: number,
+  ty: number,
+  reached: Uint8Array,
+  groundTile: TileKindValue,
+  bridgeTile: TileKindValue
+): boolean {
+  const { w, h, walk, noCarve, elev } = ctx;
+  const N = w * h;
+  const target = ty * w + tx;
+  if (reached[target] === 1) return true;
+
+  // Cost of entering a tile: 1 to glide a legal step over open ground, +CUT to
+  // open a wall/liquid or step across a cliff (which the carve must stair-cut).
+  const CUT = 1000;
+  const dist = new Float64Array(N).fill(Infinity);
+  const prev = new Int32Array(N).fill(-2);
+
+  // Binary min-heap over (cost, tile), tie-broken by tile index for determinism.
+  const hCost: number[] = [];
+  const hTile: number[] = [];
+  const less = (a: number, b: number): boolean =>
+    hCost[a] < hCost[b] || (hCost[a] === hCost[b] && hTile[a] < hTile[b]);
+  const swap = (a: number, b: number): void => {
+    [hCost[a], hCost[b]] = [hCost[b], hCost[a]];
+    [hTile[a], hTile[b]] = [hTile[b], hTile[a]];
+  };
+  const push = (c: number, t: number): void => {
+    hCost.push(c);
+    hTile.push(t);
+    let i = hCost.length - 1;
+    while (i > 0) {
+      const p = (i - 1) >> 1;
+      if (less(i, p)) {
+        swap(i, p);
+        i = p;
+      } else break;
+    }
+  };
+  const pop = (): number => {
+    const top = hTile[0];
+    const last = hCost.length - 1;
+    swap(0, last);
+    hCost.pop();
+    hTile.pop();
+    let i = 0;
+    const n = hCost.length;
+    for (;;) {
+      const l = i * 2 + 1;
+      const r = l + 1;
+      let m = i;
+      if (l < n && less(l, m)) m = l;
+      if (r < n && less(r, m)) m = r;
+      if (m === i) break;
+      swap(i, m);
+      i = m;
+    }
+    return top;
+  };
+
+  dist[target] = 0;
+  prev[target] = -1;
+  push(0, target);
+  let meet = -1;
+  while (hCost.length > 0) {
+    const i = pop();
+    const c = dist[i];
+    if (reached[i] === 1) {
+      meet = i;
+      break;
+    }
+    const x = i % w;
+    const y = (i / w) | 0;
+    for (const n of [y > 0 ? i - w : -1, x < w - 1 ? i + 1 : -1, y < h - 1 ? i + w : -1, x > 0 ? i - 1 : -1]) {
+      if (n < 0 || noCarve[n] === 1) continue;
+      const tk = ctx.tiles[n];
+      const needsCut =
+        walk[n] !== 1 || tk === TileKind.WATER || tk === TileKind.LAVA || Math.abs(elev[i] - elev[n]) >= 2;
+      const nc = c + 1 + (needsCut ? CUT : 0);
+      if (nc < dist[n]) {
+        dist[n] = nc;
+        prev[n] = i;
+        push(nc, n);
+      }
+    }
+  }
+  if (meet === -1) return false;
+
+  // Reconstruct the spine meet → target.
+  const spine: number[] = [];
+  for (let cur = meet; cur !== -1; cur = prev[cur]) spine.push(cur);
+
+  const open = (i: number, lvl: number): void => {
+    if (noCarve[i]) return;
+    const tk = ctx.tiles[i];
+    const liquid = tk === TileKind.WATER || tk === TileKind.LAVA;
+    if (walk[i] !== 1 || liquid) {
+      ctx.tiles[i] = liquid ? bridgeTile : groundTile;
+      removeBlockingDecorAt(ctx, i % w, (i / w) | 0);
+    }
+    walk[i] = 1;
+    ctx.elev[i] = lvl;
+  };
+
+  let prevElev = ctx.elev[meet];
+  for (let k = 0; k < spine.length; k++) {
+    const cur = spine[k];
+    let lvl = ctx.elev[cur];
+    if (lvl - prevElev > 1) lvl = prevElev + 1;
+    else if (prevElev - lvl > 1) lvl = prevElev - 1;
+    // Widen ONLY where we actually disturb terrain (opened a wall/liquid or cut
+    // a cliff step) — the glide over existing ground stays a slim 1-tile trace,
+    // so corridors never erode walls they merely run alongside.
+    const tk = ctx.tiles[cur];
+    const cut = walk[cur] !== 1 || tk === TileKind.WATER || tk === TileKind.LAVA || lvl !== ctx.elev[cur];
+    open(cur, lvl);
+    if (cut) {
+      const nb = spine[k + 1] ?? spine[k - 1] ?? cur;
+      const px = -(((nb / w) | 0) - ((cur / w) | 0)); // = -dy
+      const py = (nb % w) - (cur % w); //               = dx
+      const cx = cur % w;
+      const cy = (cur / w) | 0;
+      for (const [ox, oy] of [[px, py], [-px, -py]] as const) {
+        const x = cx + ox;
+        const y = cy + oy;
+        if (x < 2 || y < 2 || x >= w - 2 || y >= h - 2) continue;
+        open(y * w + x, lvl);
+      }
+    }
+    prevElev = lvl;
+  }
+  return true;
+}
+
+/**
+ * Guarantee the wild map has no illogical terrain: every walkable tile the
+ * player can see is actually reachable from spawn, and every crossing is a
+ * deliberate ramp or bridge. Two passes:
+ *   1. CONNECT — while any stranded region holds content (node/spawner/
+ *      waystone/arena) or is big enough to matter, carve a 3-wide ramp/bridge
+ *      to it. Content regions win first so loot is never walled off.
+ *   2. SEAL — turn whatever tiny empty nooks remain into solid scenery, so no
+ *      patch of ground teases a route that doesn't exist.
+ * Content tiles are never sealed. Idempotent fixpoint: re-labels after each
+ * carve (a carve merges regions + reshapes elevation) until nothing qualifies.
+ */
+const MIN_CONNECT_REGION = 5; // smaller empty pockets are sealed, not bridged
+
+function makeTraversable(
+  ctx: Ctx,
+  spawn: Pt,
+  content: readonly Pt[],
+  groundTile: TileKindValue,
+  bridgeTile: TileKindValue
+): void {
+  const { w, h } = ctx;
+  const sx = Math.floor(spawn.x);
+  const sy = Math.floor(spawn.y);
+  const contentIdx = content.map((p) => Math.floor(p.y) * w + Math.floor(p.x));
+
+  // Heal any content tile a blocking prop landed on (spawner centers aren't in
+  // the decor-spacing set, so scatter can bury one): re-open it and clear the
+  // prop, so the tile is walkable and the connect pass can reach it.
+  for (const i of contentIdx) {
+    if (ctx.walk[i] !== 1 && !ctx.noCarve[i]) {
+      ctx.walk[i] = 1;
+      removeBlockingDecorAt(ctx, i % w, (i / w) | 0);
+    }
+  }
+
+  for (let guard = 0; guard < 256; guard++) {
+    const { labels, sizes } = labelAllRegions(ctx);
+    const spawnRegion = labels[sy * w + sx];
+    if (spawnRegion < 0) break; // spawn somehow unwalkable — nothing to anchor to
+
+    const contentRegions = new Set<number>();
+    for (const i of contentIdx) if (labels[i] >= 0) contentRegions.add(labels[i]);
+
+    // Pick the next stranded region to bridge: content first, then largest.
+    let pick = -1;
+    let pickPriority = -1;
+    let pickSize = -1;
+    for (let r = 0; r < sizes.length; r++) {
+      if (r === spawnRegion) continue;
+      const isContent = contentRegions.has(r);
+      if (!isContent && sizes[r] < MIN_CONNECT_REGION) continue;
+      const priority = isContent ? 1 : 0;
+      if (priority > pickPriority || (priority === pickPriority && sizes[r] > pickSize)) {
+        pick = r;
+        pickPriority = priority;
+        pickSize = sizes[r];
+      }
+    }
+    if (pick === -1) break;
+
+    const reached = new Uint8Array(w * h);
+    for (let i = 0; i < reached.length; i++) if (labels[i] === spawnRegion) reached[i] = 1;
+
+    // Prefer a content tile of the region as the carve target; else its tile
+    // nearest the spawn (shortest, most natural-looking crossing).
+    let targetIdx = contentIdx.find((i) => labels[i] === pick) ?? -1;
+    if (targetIdx === -1) {
+      let best = Infinity;
+      for (let i = 0; i < labels.length; i++) {
+        if (labels[i] !== pick) continue;
+        const dx = (i % w) - sx;
+        const dy = ((i / w) | 0) - sy;
+        const d = dx * dx + dy * dy;
+        if (d < best) {
+          best = d;
+          targetIdx = i;
+        }
+      }
+    }
+    if (targetIdx === -1) break;
+
+    const carved = carveCorridorTo(ctx, targetIdx % w, (targetIdx / w) | 0, reached, groundTile, bridgeTile);
+    if (!carved) {
+      // Walled off by noCarve (only the border) — abandon to sealing so the
+      // loop can't spin forever re-picking the same region.
+      for (let i = 0; i < labels.length; i++) if (labels[i] === pick) sealTile(ctx, i);
+    }
+  }
+
+  // Seal every remaining stranded tile that holds no content. After the connect
+  // pass these are only sub-MIN_CONNECT nooks (or unreachable border-locked
+  // scraps), so the walkable map collapses to a single reachable component.
+  const { labels } = labelAllRegions(ctx);
+  const spawnRegion = labels[sy * w + sx];
+  const keep = new Set<number>([spawnRegion]);
+  for (const i of contentIdx) if (labels[i] >= 0) keep.add(labels[i]);
+  for (let i = 0; i < labels.length; i++) {
+    const r = labels[i];
+    if (r < 0 || keep.has(r)) continue;
+    sealTile(ctx, i);
   }
 }
 
@@ -1268,7 +1517,10 @@ interface WildFrame {
   waystone: Pt;
   bossArena: Pt;
   clear: Circle[];
-  spawnerClear: Circle[];
+  /** Min distance any enemy spawner zone must keep from the player spawn — a
+   *  calm landing radius. Bigger for maps with fast/relentless foes (Mawgrove's
+   *  pouncing panthers would otherwise be on you the instant you arrive). */
+  spawnSafe: number;
 }
 
 /** Default boss-arena anchor: far NE corner (spawn is SW). */
@@ -1282,7 +1534,8 @@ function wildFrame(
   groundTile: TileKindValue,
   arenaTile: TileKindValue,
   arenaR: number,
-  arena?: Pt
+  arena?: Pt,
+  spawnSafe = 12
 ): WildFrame {
   const { h } = ctx;
   const bossArena = arena ?? arenaAnchor(ctx);
@@ -1295,27 +1548,336 @@ function wildFrame(
     playerSpawn,
     waystone,
     bossArena,
+    spawnSafe,
     clear: [
       { x: playerSpawn.x, y: playerSpawn.y, r: 3 },
       { x: waystone.x, y: waystone.y, r: 2.5 },
       { x: bossArena.x, y: bossArena.y, r: arenaR + 0.5 },
     ],
-    spawnerClear: [
-      { x: playerSpawn.x, y: playerSpawn.y, r: 15 },
-      { x: waystone.x, y: waystone.y, r: 12 },
-      { x: bossArena.x, y: bossArena.y, r: 10 },
-    ],
   };
 }
 
-function finishWild(ctx: Ctx, frame: WildFrame, spawners: SpawnerZone[], carveTile: TileKindValue): MapData {
-  placeContainers(ctx, [frame.clear[0], frame.clear[1]], frame.bossArena);
-  ensureConnectivity(
+// ── Path-gated encounters: groups at terrain chokepoints, loot off-route ─────
+
+/** Shortest walkable path (tile indices, spawn→goal) under the edge rule. */
+function bfsPathTiles(ctx: Ctx, from: Pt, to: Pt): number[] {
+  const { w, h, walk, elev } = ctx;
+  const start = Math.floor(from.y) * w + Math.floor(from.x);
+  const goal = Math.floor(to.y) * w + Math.floor(to.x);
+  if (walk[start] !== 1 || walk[goal] !== 1) return [];
+  const prev = new Int32Array(w * h).fill(-2);
+  const queue = new Int32Array(w * h);
+  let head = 0;
+  let tail = 0;
+  queue[tail++] = start;
+  prev[start] = -1;
+  while (head < tail) {
+    const i = queue[head++];
+    if (i === goal) break;
+    const x = i % w;
+    const y = (i / w) | 0;
+    for (const n of [x > 0 ? i - 1 : -1, x < w - 1 ? i + 1 : -1, y > 0 ? i - w : -1, y < h - 1 ? i + w : -1]) {
+      if (n < 0 || prev[n] !== -2 || walk[n] !== 1) continue;
+      if (Math.abs(elev[i] - elev[n]) >= 2) continue;
+      prev[n] = i;
+      queue[tail++] = n;
+    }
+  }
+  if (prev[goal] === -2) return [];
+  const path: number[] = [];
+  for (let i = goal; i !== -1; i = prev[i]) path.push(i);
+  return path.reverse();
+}
+
+/** Count of same-tier walkable tiles within `r` — low = a narrow choke. */
+function localWidth(ctx: Ctx, i: number, r: number): number {
+  const { w, h, walk, elev } = ctx;
+  const cx = i % w;
+  const cy = (i / w) | 0;
+  const e0 = elev[i];
+  let count = 0;
+  for (let dy = -r; dy <= r; dy++) {
+    for (let dx = -r; dx <= r; dx++) {
+      const x = cx + dx;
+      const y = cy + dy;
+      if (x < 0 || y < 0 || x >= w || y >= h) continue;
+      const j = y * w + x;
+      if (walk[j] === 1 && Math.abs(elev[j] - e0) <= 1) count++;
+    }
+  }
+  return count;
+}
+
+/** Steps from the nearest path tile for every walkable tile (-1 = off-grid). */
+function distFromPath(ctx: Ctx, path: readonly number[]): Int32Array {
+  const { w, h, walk, elev } = ctx;
+  const dist = new Int32Array(w * h).fill(-1);
+  const queue = new Int32Array(w * h);
+  let head = 0;
+  let tail = 0;
+  for (const i of path) {
+    if (dist[i] === -1) {
+      dist[i] = 0;
+      queue[tail++] = i;
+    }
+  }
+  while (head < tail) {
+    const i = queue[head++];
+    const x = i % w;
+    const y = (i / w) | 0;
+    for (const n of [x > 0 ? i - 1 : -1, x < w - 1 ? i + 1 : -1, y > 0 ? i - w : -1, y < h - 1 ? i + w : -1]) {
+      if (n < 0 || dist[n] !== -1 || walk[n] !== 1) continue;
+      if (Math.abs(elev[i] - elev[n]) >= 2) continue;
+      dist[n] = dist[i] + 1;
+      queue[tail++] = n;
+    }
+  }
+  return dist;
+}
+
+/**
+ * Choose up to `n` chokepoints along the spawn→boss path: the NARROWEST tiles
+ * (fords, passes, ramp mouths — where terrain pinches the route), spread out and
+ * clear of the spawn/boss ends. A group dropped here can't be skirted, so the
+ * player must fight through it to advance.
+ */
+function pickChokepoints(ctx: Ctx, frame: WildFrame, path: readonly number[], n: number): Pt[] {
+  const chokes: Pt[] = [];
+  if (path.length === 0 || n <= 0) return chokes;
+  // Split the route (minus the spawn approach and boss arena) into n segments
+  // and take the NARROWEST tile in each — gates become an early→mid→late
+  // gauntlet rather than bunching at the single tightest pinch.
+  const lo = 0.15;
+  const hi = 0.88;
+  for (let seg = 0; seg < n; seg++) {
+    const a = Math.floor(path.length * (lo + ((hi - lo) * seg) / n));
+    const b = Math.floor(path.length * (lo + ((hi - lo) * (seg + 1)) / n));
+    let best: Pt | null = null;
+    let bestW = Infinity;
+    for (let k = a; k < b; k++) {
+      const i = path[k];
+      const x = (i % ctx.w) + 0.5;
+      const y = ((i / ctx.w) | 0) + 0.5;
+      if (Math.hypot(x - frame.playerSpawn.x, y - frame.playerSpawn.y) < Math.max(13, frame.spawnSafe)) continue;
+      if (Math.hypot(x - frame.bossArena.x, y - frame.bossArena.y) < 8) continue;
+      const wdt = localWidth(ctx, i, 2);
+      if (wdt < bestW) {
+        bestW = wdt;
+        best = { x, y };
+      }
+    }
+    if (best) chokes.push(best);
+  }
+  return chokes;
+}
+
+/** Reachable spots deep OFF the main route — guarded reward pockets. */
+function pickRewardPockets(ctx: Ctx, frame: WildFrame, path: readonly number[], n: number): Pt[] {
+  const spots: Pt[] = [];
+  if (n <= 0) return spots;
+  const { w, h } = ctx;
+  const dist = distFromPath(ctx, path);
+  const cand: { x: number; y: number; d: number }[] = [];
+  for (let i = 0; i < dist.length; i++) {
+    if (dist[i] < 8) continue; // genuinely OFF the critical route
+    const tx = i % w;
+    const ty = (i / w) | 0;
+    if (tx < 7 || ty < 7 || tx >= w - 7 || ty >= h - 7) continue; // not jammed at the border
+    if (localWidth(ctx, i, 2) < 12) continue; // an open pocket, not a dead nook
+    cand.push({ x: tx + 0.5, y: ty + 0.5, d: dist[i] });
+  }
+  cand.sort((a, b) => b.d - a.d); // deepest off-route first
+  for (const c of cand) {
+    if (spots.length >= n) break;
+    if (Math.hypot(c.x - frame.playerSpawn.x, c.y - frame.playerSpawn.y) < Math.max(14, frame.spawnSafe)) continue;
+    if (Math.hypot(c.x - frame.bossArena.x, c.y - frame.bossArena.y) < 10) continue;
+    if (spots.some((s) => Math.hypot(s.x - c.x, s.y - c.y) < 14)) continue;
+    spots.push({ x: c.x, y: c.y });
+  }
+  return spots;
+}
+
+/** A spawner zone tuned within spec, anchored on a chosen (walkable) site. */
+function makeWildZone(ctx: Ctx, kind: EnemyKindIdValue, c: Pt): SpawnerZone {
+  return {
+    x: c.x,
+    y: c.y,
+    radius: 4 + ctx.rng.next() * 1.6,
+    enemyKind: kind,
+    maxAlive: 3 + ctx.rng.int(3),
+    respawnTicks: secondsToTicks(8 + ctx.rng.next() * 7),
+    cooldown: 0,
+    alive: [],
+    stocked: false,
+  };
+}
+
+/**
+ * Place the map's enemy groups with intent: the first few gate the spawn→boss
+ * route at its tightest terrain pinches; the rest guard off-route reward
+ * pockets. Returns the zones and the pocket centres (so loot lands behind them).
+ */
+function placeGatedSpawners(
+  ctx: Ctx,
+  frame: WildFrame,
+  kinds: readonly EnemyKindIdValue[]
+): { spawners: SpawnerZone[]; gates: Pt[]; pockets: Pt[] } {
+  const path = bfsPathTiles(ctx, frame.playerSpawn, frame.bossArena);
+  const nGates = Math.min(3, kinds.length);
+  const gates = pickChokepoints(ctx, frame, path, nGates);
+  const pockets = pickRewardPockets(ctx, frame, path, kinds.length - gates.length);
+  const sites = [...gates, ...pockets];
+  const spawners: SpawnerZone[] = [];
+  for (let i = 0; i < kinds.length; i++) {
+    let site: Pt | null = sites[i] ?? null;
+    if (!site) {
+      const t = fallbackTile(ctx, frame.clear, 1.0);
+      site = t ? { x: t.x + 0.5, y: t.y + 0.5 } : null;
+    }
+    if (!site) continue;
+    spawners.push(makeWildZone(ctx, kinds[i], site));
+  }
+  return { spawners, gates, pockets };
+}
+
+/** Drop one chest on free floor near a point; true if placed. */
+function placeChestNear(ctx: Ctx, p: Pt, clear: readonly Circle[]): boolean {
+  for (let attempt = 0; attempt < 60; attempt++) {
+    const t = candidate(ctx, { near: { x: p.x, y: p.y, rMin: 1, rMax: 4 } });
+    if (!canPlaceAt(ctx, t, clear, SOLID_SPACING)) continue;
+    addDecor(ctx, DecorKind.CHEST, t.x, t.y);
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Loot follows the fights: a chest in the boss arena, one behind each reward
+ * pocket's guards, and one behind the deeper gate groups — 4–5 chests total,
+ * plus crates scattered through the sections.
+ */
+function placeRewardLoot(ctx: Ctx, frame: WildFrame, gates: readonly Pt[], pockets: readonly Pt[]): void {
+  const clear = [frame.clear[0], frame.clear[1]];
+  const targets = [frame.bossArena, ...pockets, ...gates.slice(1)];
+  let placed = 0;
+  for (const t of targets) {
+    if (placed >= 5) break;
+    if (placeChestNear(ctx, t, clear)) placed++;
+  }
+  if (placed < 4) placeDecorExact(ctx, DecorKind.CHEST, 4 - placed, clear);
+  placeDecorExact(ctx, DecorKind.CRATE, 6, clear);
+}
+
+/**
+ * Cut the boss arena's entrance on the side FACING the spawn, so you climb in
+ * from your line of approach instead of having to circle the whole plateau. A
+ * 3-wide ramp stepped from the rim (its level) down to ground, painted walkable.
+ * Runs before makeTraversable so this deliberate mouth becomes the connection.
+ */
+function carveBossApproach(ctx: Ctx, frame: WildFrame, paint: TileKindValue): void {
+  const { w, h } = ctx;
+  const arena = frame.bossArena;
+  const arenaR = (frame.clear[2]?.r ?? 5) - 0.5;
+  const dx = frame.playerSpawn.x - arena.x;
+  const dy = frame.playerSpawn.y - arena.y;
+  const d = Math.hypot(dx, dy) || 1;
+  const nx = dx / d;
+  const ny = dy / d;
+  const px = -ny; // perpendicular, for the 3-wide span
+  const py = nx;
+  const rim = ctx.elev[Math.floor(arena.y) * w + Math.floor(arena.x)];
+  if (rim < 2) return; // flat arena (e.g. the castle throne hall) — no ramp needed
+  for (let t = -1; t <= rim + 3; t++) {
+    const dist = arenaR - 1 + t;
+    const cx = arena.x + nx * dist;
+    const cy = arena.y + ny * dist;
+    const lvl = Math.max(0, rim - Math.max(0, t)); // step down 1 level/tile
+    for (let s = -1; s <= 1; s++) {
+      const x = Math.round(cx + px * s);
+      const y = Math.round(cy + py * s);
+      if (x < 2 || y < 2 || x >= w - 2 || y >= h - 2) continue;
+      const i = y * w + x;
+      if (ctx.noCarve[i]) continue;
+      const tk = ctx.tiles[i];
+      if (tk === TileKind.WATER || tk === TileKind.LAVA) continue; // never bridge a chasm
+      if (ctx.walk[i] !== 1) removeBlockingDecorAt(ctx, x, y); // opening it: clear any solid prop
+      ctx.elev[i] = lvl;
+      ctx.walk[i] = 1;
+      ctx.tiles[i] = paint;
+    }
+  }
+}
+
+/**
+ * Fill the wilderness so no stretch of the map is empty: roaming camps placed by
+ * farthest-point sampling — each lands on the reachable tile furthest from every
+ * existing zone (and the spawn) — until the map is well covered or the cap is
+ * hit. Kinds cycle through the roster. Appends to `existing` in place.
+ */
+function placeAmbientCamps(
+  ctx: Ctx,
+  frame: WildFrame,
+  kinds: readonly EnemyKindIdValue[],
+  existing: SpawnerZone[]
+): void {
+  const { w, h, walk } = ctx;
+  const sx = frame.playerSpawn.x;
+  const sy = frame.playerSpawn.y;
+  const seeds: Pt[] = [frame.playerSpawn, frame.bossArena, ...existing.map((z) => ({ x: z.x, y: z.y }))];
+  const TARGET = 12; // total zones across the map (gates + pockets + camps)
+  const MIN_COVER = 9; // stop once the emptiest reachable spot is within this
+  let kindIdx = 0;
+  while (existing.length < TARGET) {
+    let best = -1;
+    let bestD = -1;
+    for (let y = 3; y < h - 3; y++) {
+      for (let x = 3; x < w - 3; x++) {
+        const i = y * w + x;
+        if (walk[i] !== 1) continue;
+        const cx = x + 0.5;
+        const cy = y + 0.5;
+        if (Math.hypot(cx - sx, cy - sy) < Math.max(12, frame.spawnSafe)) continue; // keep the spawn room calm
+        let dmin = Infinity;
+        for (const s of seeds) {
+          const dd = (s.x - cx) ** 2 + (s.y - cy) ** 2;
+          if (dd < dmin) dmin = dd;
+        }
+        if (dmin > bestD) {
+          bestD = dmin;
+          best = i;
+        }
+      }
+    }
+    if (best < 0 || Math.sqrt(bestD) < MIN_COVER) break;
+    const c = { x: (best % w) + 0.5, y: ((best / w) | 0) + 0.5 };
+    existing.push(makeWildZone(ctx, kinds[kindIdx % kinds.length], c));
+    seeds.push(c);
+    kindIdx++;
+  }
+}
+
+function finishWild(
+  ctx: Ctx,
+  frame: WildFrame,
+  kinds: readonly EnemyKindIdValue[],
+  carveTile: TileKindValue
+): MapData {
+  // A deliberate boss entrance on the approach side, THEN whole-map
+  // traversability (no spawners yet): bridge every stranded region that matters
+  // with a 3-wide ramp/ford, seal the leftover nooks.
+  carveBossApproach(ctx, frame, carveTile);
+  makeTraversable(
     ctx,
     frame.playerSpawn,
-    [frame.waystone, frame.bossArena, ...ctx.nodes, ...spawners],
+    [frame.waystone, frame.bossArena, ...ctx.nodes],
+    carveTile,
     carveTile
   );
+  // Encounters on the FINAL terrain: gates at the route's pinches, guards on the
+  // reward pockets, then roaming camps so the wilderness is never empty.
+  const { spawners, gates, pockets } = placeGatedSpawners(ctx, frame, kinds);
+  placeAmbientCamps(ctx, frame, kinds, spawners);
+  placeRewardLoot(ctx, frame, gates, pockets);
   flattenLiquids(ctx);
   return {
     id: ctx.def.id,
@@ -1331,6 +1893,72 @@ function finishWild(ctx: Ctx, frame: WildFrame, spawners: SpawnerZone[], carveTi
     playerSpawn: frame.playerSpawn,
     bossArena: frame.bossArena,
   };
+}
+
+/**
+ * The Mire Warden's bandit war-camp: a ring of lashed-log palisade stakes around
+ * the boss clearing, OPEN on the side you approach from, with hide tents, a
+ * lookout tower, the warlord's banner, weapon racks and a cookfire dressing the
+ * back. The flat replacement for the old elevated root-mound — you fight INTO
+ * the camp rather than climbing a plateau. Props sit inside the arena clear
+ * circle (which scatter/nodes already avoid); solids zero walkability via
+ * addDecor, leaving the entrance mouth as the only way in.
+ */
+function placeWarCamp(ctx: Ctx, frame: WildFrame): void {
+  const { w, h } = ctx;
+  const cx = frame.bossArena.x;
+  const cy = frame.bossArena.y;
+  // The entrance faces the way the player comes in (toward the spawn corner).
+  const toSpawn = Math.atan2(frame.playerSpawn.y - cy, frame.playerSpawn.x - cx);
+  const used = new Set<number>();
+  const angDiff = (a: number): number => {
+    let d = a - toSpawn;
+    while (d > Math.PI) d -= Math.PI * 2;
+    while (d < -Math.PI) d += Math.PI * 2;
+    return d;
+  };
+  const put = (kind: DecorKindValue, fx: number, fy: number): void => {
+    const ix = Math.round(fx);
+    const iy = Math.round(fy);
+    if (ix < 2 || iy < 2 || ix >= w - 2 || iy >= h - 2) return;
+    const i = iy * w + ix;
+    if (used.has(i)) return;
+    const tk = ctx.tiles[i];
+    if (tk === TileKind.WATER || tk === TileKind.LAVA) return; // never on a mere
+    used.add(i);
+    addDecor(ctx, kind, ix, iy);
+  };
+  const at = (ang: number, r: number, kind: DecorKindValue): void =>
+    put(kind, cx + Math.cos(ang) * r, cy + Math.sin(ang) * r);
+  const back = toSpawn + Math.PI; // the camp's depth, away from the gate
+
+  // ── Interior structures FIRST so they always claim their ground — the
+  // palisade ring (placed LAST) yields to anything already standing here, so a
+  // stake can never knock out the tower or a banner on a shared tile ─────────
+  at(back, 3.6, DecorKind.WATCHTOWER); // a lookout over the stakes
+  at(back + 0.85, 4.0, DecorKind.WAR_TENT); // hide tents flanking the tower
+  at(back - 0.85, 4.0, DecorKind.WAR_TENT);
+  at(toSpawn - 2.1, 3.2, DecorKind.WAR_TENT); // one more tent by the wall
+  at(back + 0.25, 2.3, DecorKind.WAR_BANNER); // the warlord's standard, dead centre
+  at(back + 1.7, 3.5, DecorKind.WEAPON_RACK); // looted arms racked to the sides
+  at(back - 1.7, 3.5, DecorKind.WEAPON_RACK);
+  at(toSpawn + 1.9, 3.2, DecorKind.CAMPFIRE); // a cookfire off one flank
+  at(back + 2.4, 2.5, DecorKind.CRATE); // supply crates to crack before the fight
+  at(back - 2.5, 2.6, DecorKind.CRATE);
+
+  // Banner gateposts set just inside the open mouth, framing the entrance.
+  at(toSpawn + (52 * Math.PI) / 180, 4.6, DecorKind.WAR_BANNER);
+  at(toSpawn - (52 * Math.PI) / 180, 4.6, DecorKind.WAR_BANNER);
+
+  // ── Palisade ring LAST (~5 tiles out), broken open ~120° toward the gate ──
+  const R = 5;
+  const gapHalf = (60 * Math.PI) / 180;
+  const STAKES = 30;
+  for (let k = 0; k < STAKES; k++) {
+    const a = (k / STAKES) * Math.PI * 2;
+    if (Math.abs(angDiff(a)) < gapHalf) continue; // leave the gateway open
+    at(a, R, DecorKind.PALISADE);
+  }
 }
 
 // ── WOODS: Greenwood (river arms, heartwood plateau, thicket walls) ─────────
@@ -1375,13 +2003,12 @@ function genWoods(ctx: Ctx): MapData {
   const regions = labelRegions(ctx);
   distributeNodes(ctx, NodeKind.TREE, 25, frame.clear, regions);
   distributeNodes(ctx, NodeKind.STONE_ROCK, 10, frame.clear, regions);
-  const spawners = placeSpawners(ctx, mixKinds(ctx.def, 5), frame.spawnerClear, regions);
   // Tree-wall thickets double as soft barriers, then dense biased scatter.
   thicketWalls(ctx, 6, frame.clear);
   scatterDecor(ctx, WOODS_DECOR, 270, frame.clear, {
     accept: (x, y) => forest(x, y) > 0.45 || ctx.rng.next() < 0.25,
   });
-  return finishWild(ctx, frame, spawners, TileKind.DIRT);
+  return finishWild(ctx, frame, mixKinds(ctx.def, 5), TileKind.DIRT);
 }
 
 // ── SNOW: Frostpeak (ridge plateaus, icefall cliffs, crevasse lines) ────────
@@ -1436,12 +2063,11 @@ function genSnow(ctx: Ctx): MapData {
   const regions = labelRegions(ctx);
   distributeNodes(ctx, NodeKind.IRON_VEIN, 18, frame.clear, regions);
   distributeNodes(ctx, NodeKind.CRYSTAL_SPIRE, 10, frame.clear, regions);
-  const spawners = placeSpawners(ctx, mixKinds(ctx.def, 5), frame.spawnerClear, regions);
   scatterDecor(ctx, SNOW_DECOR, 250, frame.clear);
-  return finishWild(ctx, frame, spawners, TileKind.ICE);
+  return finishWild(ctx, frame, mixKinds(ctx.def, 5), TileKind.ICE);
 }
 
-// ── DESERT: Sunscorch (dune ridges, mesa ruins of an older dynasty) ─────────
+// ── DESERT: Sunscorch (rolling dunes, ruined mesas of an older dynasty) ──────
 
 function genDesert(ctx: Ctx): MapData {
   const { rng, w, h } = ctx;
@@ -1454,16 +2080,16 @@ function genDesert(ctx: Ctx): MapData {
   }
   markBorder(ctx, TileKind.SAND_DARK);
 
-  // Steep dune ridges: stretched noise quantized into long elevation walls,
-  // plus two deliberate canyon-wall ridge lines with passes.
-  // Pure authored relief: flat sand; mesas + dune-ridge walls are the ONLY
-  // elevation — no noise blobs. Mesas stamp FIRST so the ridge walls drawn
-  // after run cleanly up to mesa flanks (aprons would otherwise punch holes
-  // through the walls).
-  ctx.elev.fill(0);
+  // Dune relief as broad ROUNDED rises (noise → level-2 masses, smoothed and
+  // despeckled), the same readable, navigable-around shapes the other biomes
+  // use — NOT the old three snaking ridge-walls that made the basin an
+  // impassable maze. You weave between rises or take a carved ramp over them.
+  quantizeElevation(ctx, fractalNoise(rng, 22, 9), [0.62], [0, 2]);
+  majoritySmooth(ctx, 2);
+  removeSmallPlateaus(ctx, 40);
 
-  // Ruin clusters: stone-floor blobs raised into mesas; cluster 0 is the
-  // far-NE boss ruin.
+  // Ruined mesas of the dead dynasty: stone-floor islands raised to level 2 with
+  // a clean apron, each reachable by a ramp. Cluster 0 is the far-NE boss ruin.
   const ruinCenters: Pt[] = [{ x: w - 14 + rng.int(5), y: 10 + rng.int(5) }];
   for (let c = 1; c < 4; c++) {
     let center: Pt = { x: 8 + rng.int(w - 16), y: 8 + rng.int(h - 16) };
@@ -1483,17 +2109,11 @@ function genDesert(ctx: Ctx): MapData {
     stampSealedPlateau(ctx, rc.x, rc.y, c === 0 ? 6.5 : 5.5, 2);
   }
 
-  // Canyon walls: deliberate ridge lines with single passes, drawn over the
-  // flat sand so they connect mesa to mesa.
-  carveRidgeBarrier(ctx, true, 2, [0.55], [0.3, 0.45]);
-  carveRidgeBarrier(ctx, false, 2, [0.4], [0.45, 0.6]);
-  carveRidgeBarrier(ctx, true, 2, [0.3], [0.62, 0.78]);
-
   const c0 = ruinCenters[0];
   const arenaPos = { x: c0.x + 0.5, y: c0.y + 0.5 };
 
   const pairs = cliffPass(ctx);
-  carveRamps(ctx, pairs, 6, [{ x: arenaPos.x, y: arenaPos.y, r: 10 }], TileKind.STONE_GROUND);
+  carveRamps(ctx, pairs, 5, [{ x: arenaPos.x, y: arenaPos.y, r: 10 }], TileKind.STONE_GROUND);
   // Every outlying mesa gets one deliberate ramp onto its top.
   for (let c = 1; c < ruinCenters.length; c++) {
     carveRampNear(ctx, pairs, ruinCenters[c].x, ruinCenters[c].y, 5.5, TileKind.STONE_GROUND);
@@ -1503,7 +2123,6 @@ function genDesert(ctx: Ctx): MapData {
   const regions = labelRegions(ctx);
   distributeNodes(ctx, NodeKind.SULFUR_VENT, 16, frame.clear, regions);
   distributeNodes(ctx, NodeKind.GOLD_DEPOSIT, 10, frame.clear, regions);
-  const spawners = placeSpawners(ctx, mixKinds(ctx.def, 5), frame.spawnerClear, regions);
 
   // Clustered ruins decor: pillars + walls around each cluster center; the
   // boss cluster gets its ring outside the cleared arena.
@@ -1519,7 +2138,7 @@ function genDesert(ctx: Ctx): MapData {
     });
   }
   scatterDecor(ctx, DESERT_DECOR, 184, frame.clear);
-  return finishWild(ctx, frame, spawners, TileKind.STONE_GROUND);
+  return finishWild(ctx, frame, mixKinds(ctx.def, 5), TileKind.STONE_GROUND);
 }
 
 // ── LAVA: Cinderdeep (wide lava channels, basalt terraces, drake roost) ─────
@@ -1587,12 +2206,412 @@ function genLava(ctx: Ctx): MapData {
 
   const regions = labelRegions(ctx);
   distributeNodes(ctx, NodeKind.OBSIDIAN_SHARD, 20, frame.clear, regions);
-  const spawners = placeSpawners(ctx, mixKinds(ctx.def, 6), frame.spawnerClear, regions);
   scatterDecor(ctx, LAVA_DECOR, 200, frame.clear);
-  return finishWild(ctx, frame, spawners, TileKind.BASALT);
+  return finishWild(ctx, frame, mixKinds(ctx.def, 6), TileKind.BASALT);
+}
+
+// ── MIRE: Mistmoor (drowned woods — broad meres, winding causeways) ─────────
+
+function genMire(ctx: Ctx): MapData {
+  const { rng, w, h } = ctx;
+  const forest = fractalNoise(rng, 14, 6);
+  // Boggy ground: dark forest-floor muck in the thick, grass on the drier rises.
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      ctx.tiles[y * w + x] = forest(x, y) > 0.46 ? TileKind.FOREST_FLOOR : TileKind.GRASS;
+    }
+  }
+  markBorder(ctx, TileKind.WATER); // the march drowns at its edges
+
+  // The bog is dead flat — WATER, not cliffs, channels you here. No root-mound:
+  // the Mire Warden holds a stake-walled bandit war-camp on solid ground in the
+  // far corner (placeWarCamp), so his arena is a clearing you fight INTO, not a
+  // plateau you climb. Everything else is lowland threaded by causeways.
+  const arena = arenaAnchor(ctx);
+
+  // Black meres: broad lakes scattered clear of the spawn corner and the camp.
+  for (let p = 0; p < 7; p++) {
+    for (let attempt = 0; attempt < 30; attempt++) {
+      const cx = 8 + rng.int(w - 16);
+      const cy = 8 + rng.int(h - 16);
+      if (Math.hypot(cx - 7.5, cy - (h - 7.5)) < 14) continue;
+      if (Math.hypot(cx - arena.x, cy - arena.y) < 11) continue;
+      paintBlob(ctx, cx, cy, 4 + rng.next() * 3.5, TileKind.WATER, false);
+      break;
+    }
+  }
+  // Meandering channels link the meres — winding water leaving narrow land
+  // causeways as the routes. Several fords keep the maze navigable.
+  carveBarrier(ctx, {
+    vertical: true, tile: TileKind.WATER, width: 2, gapTile: TileKind.DIRT,
+    gaps: [0.32, 0.7], band: [0.34, 0.6],
+  });
+  carveBarrier(ctx, {
+    vertical: false, tile: TileKind.WATER, width: 2, gapTile: TileKind.DIRT,
+    gaps: [0.4, 0.78], band: [0.4, 0.66],
+  });
+
+  const frame = wildFrame(ctx, TileKind.GRASS, TileKind.DIRT, 5);
+  const regions = labelRegions(ctx);
+  distributeNodes(ctx, NodeKind.TREE, 22, frame.clear, regions);
+  distributeNodes(ctx, NodeKind.STONE_ROCK, 10, frame.clear, regions);
+  scatterDecor(ctx, MIRE_DECOR, 210, frame.clear, {
+    accept: (x, y) => forest(x, y) > 0.4 || ctx.rng.next() < 0.3,
+  });
+  placeWarCamp(ctx, frame); // stake-walled bandit camp ringing the boss clearing
+  return finishWild(ctx, frame, mixKinds(ctx.def, 5), TileKind.DIRT);
+}
+
+// ── SUMMIT: Stormcrown (stacked basalt mesas split by deep lava chasms) ─────
+
+function genSummit(ctx: Ctx): MapData {
+  const { rng, w, h } = ctx;
+  const ground = fractalNoise(rng, 13, 6);
+  // Black basalt, ash hollows, wind-bared dark snow on the high shoulders.
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const v = ground(x, y);
+      ctx.tiles[y * w + x] =
+        v > 0.7 ? TileKind.SNOW_DARK : v > 0.46 ? TileKind.BASALT : TileKind.ASH;
+    }
+  }
+  markBorder(ctx, TileKind.LAVA); // the mountain falls away into fire
+
+  // Bold stacked mesas — strong level-0/level-2 contrast smoothed into broad
+  // shelves. The Storm Titan crowns the high central shelf.
+  const arena = { x: w / 2 - 1 + rng.int(3), y: 12 + rng.int(4) };
+  quantizeElevation(ctx, fractalNoise(rng, 22, 9), [0.5], [0, 2]);
+  majoritySmooth(ctx, 2);
+  removeSmallPlateaus(ctx, 36);
+  stampSealedPlateau(ctx, arena.x, arena.y, 7, 2);
+
+  // Deep lava chasms cleave the summit into shelves; cross only at the narrow
+  // basalt bridges spanning the gaps.
+  carveBarrier(ctx, {
+    vertical: true, tile: TileKind.LAVA, width: 3, gapTile: TileKind.BASALT,
+    gaps: [0.45], band: [0.3, 0.5],
+  });
+  carveBarrier(ctx, {
+    vertical: true, tile: TileKind.LAVA, width: 3, gapTile: TileKind.BASALT,
+    gaps: [0.6], band: [0.6, 0.78],
+  });
+  carveBarrier(ctx, {
+    vertical: false, tile: TileKind.LAVA, width: 3, gapTile: TileKind.BASALT,
+    gaps: [0.5], band: [0.4, 0.6],
+  });
+
+  const pairs = cliffPass(ctx);
+  carveRamps(ctx, pairs, 7, [{ x: arena.x, y: arena.y, r: 11 }], TileKind.BASALT);
+  carveRampNear(ctx, pairs, arena.x, arena.y, 8, TileKind.BASALT);
+
+  const frame = wildFrame(ctx, TileKind.BASALT, TileKind.SCORCHED, 5.5, arena);
+  const regions = labelRegions(ctx);
+  distributeNodes(ctx, NodeKind.OBSIDIAN_SHARD, 20, frame.clear, regions);
+  distributeNodes(ctx, NodeKind.SULFUR_VENT, 8, frame.clear, regions);
+  scatterDecor(ctx, SUMMIT_DECOR, 180, frame.clear);
+  return finishWild(ctx, frame, mixKinds(ctx.def, 5), TileKind.BASALT);
+}
+
+// ── CASTLE: Greycairn Keep (curtain walls, gated rooms, throne-hall boss) ───
+
+function genCastle(ctx: Ctx): MapData {
+  const { rng, w, h } = ctx;
+  // Grassy approach with packed-earth patches.
+  const field = fractalNoise(rng, 12, 5);
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      ctx.tiles[y * w + x] = field(x, y) > 0.58 ? TileKind.GRASS_DARK : TileKind.GRASS;
+    }
+  }
+  markBorder(ctx, TileKind.GRASS_DARK);
+
+  // A CENTRED fortress (not shoved into a corner): a tight rectangular curtain
+  // near the map middle, ringed by a water moat crossed only at the south
+  // gatehouse, with a short dressed approach from the SW spawn. Inside, internal
+  // walls split the keep into a south→north run of gated chambers ending in the
+  // sealed throne hall.
+  const wx0 = 15, wy0 = 14, wx1 = 56, wy1 = 53;
+  const gateX = wx0 + 7; // south gatehouse column, set toward the SW approach
+
+  // Cobble the whole interior first (the great hall is re-floored in flagstone).
+  for (let y = wy0 + 1; y < wy1; y++) {
+    for (let x = wx0 + 1; x < wx1; x++) {
+      const i = y * w + x;
+      ctx.tiles[i] = TileKind.COBBLE;
+      ctx.walk[i] = 1;
+      ctx.elev[i] = 0;
+    }
+  }
+
+  // Masonry (solid, noCarve) + doorway (a 3-wide walkable gap in a wall).
+  const place = (x: number, y: number, kind: DecorKindValue): void => {
+    if (x < 1 || y < 1 || x >= w - 1 || y >= h - 1) return;
+    const i = y * w + x;
+    ctx.tiles[i] = TileKind.STONE_GROUND;
+    ctx.elev[i] = 0;
+    addDecor(ctx, kind, x, y); // CASTLE_WALL/TOWER ∈ DECOR_BLOCKS → walk 0
+    ctx.noCarve[i] = 1;
+  };
+  const door = (x: number, y: number): void => {
+    if (x < 2 || y < 2 || x >= w - 2 || y >= h - 2) return;
+    const i = y * w + x;
+    ctx.tiles[i] = TileKind.COBBLE;
+    ctx.walk[i] = 1;
+    ctx.elev[i] = 0;
+    ctx.noCarve[i] = 0;
+    removeBlockingDecorAt(ctx, x, y);
+  };
+  /** Internal wall run with a 3-wide doorway centred on doorAt. */
+  const wallH = (y: number, x0: number, x1: number, doorAt: number): void => {
+    for (let x = x0; x <= x1; x++) {
+      if (Math.abs(x - doorAt) <= 1) door(x, y);
+      else place(x, y, DecorKind.CASTLE_WALL);
+    }
+  };
+  const wallV = (x: number, y0: number, y1: number, doorAt: number): void => {
+    for (let y = y0; y <= y1; y++) {
+      if (Math.abs(y - doorAt) <= 1) door(x, y);
+      else place(x, y, DecorKind.CASTLE_WALL);
+    }
+  };
+
+  // Curtain wall + four corner towers + a SINGLE-tile south gatehouse. A 1-wide
+  // opening matters: the gatehouse model's jambs overlap the immediately-adjacent
+  // wall tiles, so the arch reads as built INTO the curtain (a wider gap would
+  // leave the walls too far off, floating the arch and sprouting end-turrets).
+  for (let x = wx0; x <= wx1; x++) {
+    place(x, wy0, DecorKind.CASTLE_WALL);
+    if (x !== gateX) place(x, wy1, DecorKind.CASTLE_WALL);
+  }
+  for (let y = wy0 + 1; y < wy1; y++) {
+    place(wx0, y, DecorKind.CASTLE_WALL);
+    place(wx1, y, DecorKind.CASTLE_WALL);
+  }
+  for (const [tx, ty] of [[wx0, wy0], [wx1, wy0], [wx0, wy1], [wx1, wy1]] as const) {
+    place(tx, ty, DecorKind.CASTLE_TOWER);
+  }
+  door(gateX, wy1); // single-tile gate passage
+  addDecor(ctx, DecorKind.GATEHOUSE, gateX, wy1); // arch + battlemented walk, jambs into the curtain
+  addDecor(ctx, DecorKind.PORTCULLIS, gateX, wy1); // raised iron grille in the arch
+
+  // ── Moat: a 2-wide water ring hugging the curtain (the gate the one crossing),
+  // an earthen rampart berm framing it. Water + berm are noCarve so the
+  // connectivity carve can only enter through the gate drawbridge.
+  const mInner = 1;
+  const mOuter = 2;
+  for (let y = wy0 - mOuter - 1; y <= wy1 + mOuter + 1; y++) {
+    for (let x = wx0 - mOuter - 1; x <= wx1 + mOuter + 1; x++) {
+      if (x < 2 || y < 2 || x >= w - 2 || y >= h - 2) continue;
+      const d = Math.max(wx0 - x, x - wx1, wy0 - y, y - wy1, 0); // L∞ dist outside the rect
+      const i = y * w + x;
+      const onCrossing = x === gateX && y > wy1; // single-column south gate crossing
+      if (d >= mInner && d <= mOuter) {
+        if (onCrossing) {
+          ctx.tiles[i] = TileKind.COBBLE; // walkable drawbridge deck over the moat
+          ctx.walk[i] = 1;
+          ctx.elev[i] = 0;
+          ctx.noCarve[i] = 1;
+          addDecor(ctx, DecorKind.DRAWBRIDGE, x, y);
+        } else {
+          ctx.tiles[i] = TileKind.WATER;
+          ctx.walk[i] = 0;
+          ctx.elev[i] = 0;
+          ctx.noCarve[i] = 1;
+        }
+      } else if (d === mOuter + 1 && ctx.tiles[i] !== TileKind.WATER) {
+        ctx.tiles[i] = onCrossing ? TileKind.COBBLE : TileKind.DIRT; // rampart berm / road
+      }
+    }
+  }
+
+  // ── Gate plaza: a short cobbled apron south of the drawbridge — the dressed
+  // approach the SW spawn road feeds into (makeTraversable links spawn→plaza).
+  const plazaY0 = wy1 + 3;
+  const plazaY1 = wy1 + 6;
+  for (let y = plazaY0; y <= plazaY1; y++) {
+    for (let x = gateX - 3; x <= gateX + 3; x++) {
+      if (x < 2 || y < 2 || x >= w - 2 || y >= h - 2) continue;
+      const i = y * w + x;
+      if (ctx.tiles[i] === TileKind.WATER) continue;
+      ctx.tiles[i] = TileKind.COBBLE;
+      ctx.walk[i] = 1;
+      ctx.elev[i] = 0;
+    }
+  }
+
+  // ── Internal rooms (south→north progression of gated chambers) ──
+  //   Outer bailey (entry) → inner ward (hub w/ armory + barracks) → great hall.
+  const yWardS = wy1 - 13; // wall between outer bailey and inner ward
+  const yWardN = wy0 + 15; // wall between inner ward and great hall
+  const xWardW = wx0 + 13; // armory | inner ward
+  const xWardE = wx1 - 13; // inner ward | barracks
+  wallH(yWardS, wx0 + 1, wx1 - 1, wx1 - 18); // door toward the east
+  wallH(yWardN, wx0 + 1, wx1 - 1, wx0 + 19); // door toward the centre
+  wallV(xWardW, yWardN + 1, yWardS - 1, wy0 + 23); // armory door
+  wallV(xWardE, yWardN + 1, yWardS - 1, wy0 + 23); // barracks door
+
+  // The great hall (north room) is re-floored in dressed flagstone — the
+  // throne room. Walled on three sides by the curtain and sealed to the south by
+  // wallN's single doorway: a room, not a circular pit.
+  for (let y = wy0 + 1; y < yWardN; y++) {
+    for (let x = wx0 + 1; x < wx1; x++) {
+      const i = y * w + x;
+      if (ctx.walk[i] === 1) ctx.tiles[i] = TileKind.FLAGSTONE;
+    }
+  }
+  const boss = { x: Math.round((wx0 + wx1) / 2) + 0.5, y: wy0 + 7.5 }; // throne, hall centre
+
+  // ── Dressing ── well + training quintain in the ward, an honour-guard of
+  // stone knights + a shrine-altar flanking the throne, heraldry + braziers, and
+  // side-room loot.
+  const dec = (kind: DecorKindValue, x: number, y: number): void => {
+    const ix = Math.round(x);
+    const iy = Math.round(y);
+    if (ix > wx0 && ix < wx1 && iy > wy0 && iy < wy1 && ctx.walk[iy * w + ix] === 1) addDecor(ctx, kind, ix, iy);
+  };
+  dec(DecorKind.WELL, (wx0 + wx1) / 2, (yWardN + yWardS) / 2); // ward-centre well
+  dec(DecorKind.QUINTAIN, wx0 + 4, wy1 - 4); // training corner in the bailey
+  dec(DecorKind.SHRINE, boss.x, wy0 + 2); // altar behind the throne
+  for (const [sx, sy] of [[boss.x - 6, yWardN - 3], [boss.x + 6, yWardN - 3]] as const) dec(DecorKind.KNIGHT_STATUE, sx, sy);
+  for (const [bx, by] of [[boss.x - 4, wy0 + 2], [boss.x + 4, wy0 + 2], [gateX - 3, wy1 - 3], [gateX + 3, wy1 - 3]] as const) {
+    dec(DecorKind.BRAZIER, bx, by);
+  }
+  for (const [bx, by] of [[boss.x - 2, wy0 + 1], [boss.x + 2, wy0 + 1], [wx0 + 19 - 2, yWardN + 1], [wx0 + 19 + 2, yWardN + 1]] as const) {
+    dec(DecorKind.CASTLE_BANNER, bx, by);
+  }
+  dec(DecorKind.CHEST, wx0 + 6, (yWardN + yWardS) / 2); // armory loot
+  dec(DecorKind.CHEST, wx1 - 6, (yWardN + yWardS) / 2); // barracks loot
+  for (const [bx, by] of [[wx1 - 4, yWardN + 3], [wx1 - 7, yWardN + 4]] as const) dec(DecorKind.BARREL, bx, by);
+
+  // Approach dressing (outside the keep): stone-knight gate guardians, a
+  // wayshrine and braziers + heraldry lining the plaza so the road never reads
+  // as empty grass.
+  const outProp = (kind: DecorKindValue, x: number, y: number): void => {
+    const ix = Math.round(x);
+    const iy = Math.round(y);
+    if (ix < 2 || iy < 2 || ix >= w - 2 || iy >= h - 2) return;
+    const i = iy * w + ix;
+    if (ctx.walk[i] === 1 && ctx.tiles[i] !== TileKind.WATER) addDecor(ctx, kind, ix, iy);
+  };
+  outProp(DecorKind.KNIGHT_STATUE, gateX - 3, plazaY0 + 1);
+  outProp(DecorKind.KNIGHT_STATUE, gateX + 3, plazaY0 + 1);
+  outProp(DecorKind.BRAZIER, gateX - 3, plazaY1);
+  outProp(DecorKind.BRAZIER, gateX + 3, plazaY1);
+  outProp(DecorKind.SHRINE, gateX + 5, plazaY1 + 1);
+  outProp(DecorKind.CASTLE_BANNER, gateX - 2, plazaY0);
+  outProp(DecorKind.CASTLE_BANNER, gateX + 2, plazaY0);
+
+  // Spawn SW field, waystone, boss = the flat flagstone throne hall.
+  const frame = wildFrame(ctx, TileKind.GRASS, TileKind.FLAGSTONE, 3, boss);
+  frame.clear.push({ x: gateX + 0.5, y: wy1 + 4, r: 5 }); // keep the gate road open
+  const regions = labelRegions(ctx);
+  distributeNodes(ctx, NodeKind.STONE_ROCK, 14, frame.clear, regions);
+  distributeNodes(ctx, NodeKind.IRON_VEIN, 8, frame.clear, regions);
+  scatterDecor(ctx, CASTLE_DECOR, 42, frame.clear);
+  return finishWild(ctx, frame, mixKinds(ctx.def, 5), TileKind.COBBLE);
 }
 
 // ── Entry point ─────────────────────────────────────────────────────────────
+
+// ── JUNGLE: Mawgrove (canopy maze, jade rivers, ziggurat temple, spore clouds) ─
+function genJungle(ctx: Ctx): MapData {
+  const { rng, w, h } = ctx;
+  // Dense canopy noise (like the mire): lush JUNGLE_FLOOR muck in the thick,
+  // grassy light-gaps on the rises.
+  const canopy = fractalNoise(rng, 14, 6);
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      ctx.tiles[y * w + x] = canopy(x, y) > 0.48 ? TileKind.JUNGLE_FLOOR : TileKind.GRASS;
+    }
+  }
+  markBorder(ctx, TileKind.JUNGLE_FLOOR); // impassable wall of jungle at the edges
+
+  // Plateaus: rolling quantized ground + a central overgrown ZIGGURAT temple and
+  // the boss court, both raised level-2 with carved ramps the only way up.
+  const arena = arenaAnchor(ctx);
+  quantizeElevation(ctx, fractalNoise(rng, 24, 9), [0.68], [0, 2]);
+  majoritySmooth(ctx, 2);
+  removeSmallPlateaus(ctx, 40);
+  const temple = { x: w / 2 - 2 + rng.int(5), y: Math.floor(h * 0.4) + rng.int(5) };
+  stampSealedPlateau(ctx, temple.x, temple.y, 8 + rng.next() * 2, 2);
+  stampSealedPlateau(ctx, arena.x, arena.y, 7.5, 2);
+
+  // Jade rivers split the canopy; fords are the only natural crossings.
+  carveBarrier(ctx, {
+    vertical: true, tile: TileKind.WATER, width: 2, gapTile: TileKind.DIRT,
+    gaps: [0.55], band: [0.4, 0.55],
+  });
+  carveBarrier(ctx, {
+    vertical: false, tile: TileKind.WATER, width: 2, gapTile: TileKind.DIRT,
+    gaps: [0.38, 0.74], band: [0.6, 0.72],
+  });
+  // A couple of still pools off the spawn corner and the arena.
+  for (let p = 0; p < 2; p++) {
+    for (let attempt = 0; attempt < 30; attempt++) {
+      const cx = 12 + rng.int(w - 24);
+      const cy = 12 + rng.int(h - 24);
+      if (Math.hypot(cx - 7.5, cy - (h - 7.5)) < 14) continue;
+      if (Math.hypot(cx - arena.x, cy - arena.y) < 11) continue;
+      paintBlob(ctx, cx, cy, 4 + rng.next() * 2, TileKind.WATER, false);
+      break;
+    }
+  }
+
+  const pairs = cliffPass(ctx);
+  carveRamps(ctx, pairs, 5, [{ x: arena.x, y: arena.y, r: 12 }], TileKind.DIRT);
+  carveRampNear(ctx, pairs, temple.x, temple.y, 10, TileKind.DIRT);
+
+  // Wider spawn-safe radius (18 vs the default 12): the panthers are fast +
+  // relentless, so they need a real run-up before they reach a fresh arrival.
+  const frame = wildFrame(ctx, TileKind.GRASS, TileKind.GRASS, 5, arena, 18);
+  const regions = labelRegions(ctx);
+  distributeNodes(ctx, NodeKind.TREE, 22, frame.clear, regions);
+  distributeNodes(ctx, NodeKind.STONE_ROCK, 10, frame.clear, regions);
+  // Kapok-and-vine thicket walls carve the ambush maze, then dense canopy scatter.
+  thicketWalls(ctx, 6, frame.clear, JUNGLE_THICKET_KINDS);
+  scatterDecor(ctx, JUNGLE_DECOR, 300, frame.clear, {
+    accept: (x, y) => canopy(x, y) > 0.44 || ctx.rng.next() < 0.25,
+  });
+
+  // Poison-spore miasma: a few standing hazard zones in the hollows, away from
+  // the spawn corner and the boss court, each anchored by a toadstool bloom.
+  const hazardZones: { x: number; y: number; radius: number }[] = [];
+  for (let p = 0; p < 4; p++) {
+    for (let attempt = 0; attempt < 40; attempt++) {
+      const cx = 10 + rng.int(w - 20);
+      const cy = 10 + rng.int(h - 20);
+      if (Math.hypot(cx - 7.5, cy - (h - 7.5)) < 16) continue; // spawn corner
+      if (Math.hypot(cx - arena.x, cy - arena.y) < 13) continue; // boss court
+      if (ctx.walk[cy * w + cx] !== 1) continue; // standable center
+      hazardZones.push({ x: cx + 0.5, y: cy + 0.5, radius: 2.6 });
+      addDecor(ctx, DecorKind.FUNGAL_BLOOM, cx, cy); // visual anchor
+      break;
+    }
+  }
+
+  const map = finishWild(ctx, frame, mixKinds(ctx.def, 5), TileKind.DIRT);
+  map.hazardZones = hazardZones;
+  placeMonkeyTroops(ctx, map);
+  return map;
+}
+
+/**
+ * Korrgax's troop holds several of the Mawgrove camps. The FIRST camp (the
+ * spawn-side gate) stays the signature panther ambush; a deterministic subset of
+ * the later camps is converted into bigger MAWKIN monkey swarms (more bodies,
+ * wider zone) — weak alone, a nuisance in numbers. Deterministic via ctx.rng.
+ */
+function placeMonkeyTroops(ctx: Ctx, map: MapData): void {
+  const zones = map.spawners;
+  if (zones.length === 0) return;
+  zones[0].enemyKind = EnemyKindId.STALKER_PANTHER; // first camp = panthers, always
+  for (let i = 2; i < zones.length; i += 2) {
+    const z = zones[i];
+    z.enemyKind = EnemyKindId.MAWKIN_HOWLER;
+    z.maxAlive = 5 + ctx.rng.int(3); // 5–7 monkeys per troop — they swarm
+    z.radius = Math.max(z.radius, 4.5);
+  }
+}
 
 export function generateMap(mapId: MapIdValue, seed: number): MapData {
   const def = MAP_TABLE[mapId];
@@ -1609,5 +2628,13 @@ export function generateMap(mapId: MapIdValue, seed: number): MapData {
       return genDesert(ctx);
     case 'volcanic':
       return genLava(ctx);
+    case 'swamp':
+      return genMire(ctx);
+    case 'summit':
+      return genSummit(ctx);
+    case 'castle':
+      return genCastle(ctx);
+    case 'jungle':
+      return genJungle(ctx);
   }
 }

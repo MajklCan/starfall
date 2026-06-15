@@ -8,7 +8,8 @@
  * feed their radial-burst specials (see §enemies boss logic).
  */
 
-import { EnemyKindId, MapId, ProjectileKind } from '../ids';
+import { DIFFICULTY } from '../../config';
+import { BossPattern, EnemyKindId, MapId, ProjectileKind } from '../ids';
 import type { EnemyKindIdValue } from '../ids';
 import type { EnemyDef } from '../types';
 import { BOSS_UNIQUE_IDS } from './item-defs';
@@ -35,7 +36,7 @@ export const ENEMY_TABLE: EnemyDef[] = [
     attackKind: 'melee',
     attackRange: 0.9,
     attackCooldownTicks: 18,
-    moveSpeed: 3.6,
+    moveSpeed: 5.4, // faster than the player (4.2) — wolves run you down
     aggroRadius: 7,
     leashRadius: 14,
     xp: 12,
@@ -45,6 +46,9 @@ export const ENEMY_TABLE: EnemyDef[] = [
     dropTiers: [0, 1],
     radius: 0.4,
     scale: 1,
+    // RELENTLESS pounce: opens with a telegraphed lunge, then runs you down and
+    // bites like a normal fast chaser (no orbit) — pathfound so it never sticks.
+    lunge: { standoff: 1.5, dashSpeed: 11, windupTicks: 6, dashTicks: 7, dashRange: 3.0, recoverTicks: 8, cooldownS: 2.5, relentless: true },
   },
   {
     id: EnemyKindId.BANDIT_SPEARMAN,
@@ -66,6 +70,9 @@ export const ENEMY_TABLE: EnemyDef[] = [
     dropTiers: [0, 1],
     radius: 0.4,
     scale: 1,
+    // FRONT_GUARD (full frontal block) + telegraphed thrust; flank or punish recovery.
+    guard: { arcDeg: 130, blockMul: 0, moveMul: 0.5 },
+    lunge: { standoff: 1.9, dashSpeed: 8.5, windupTicks: 9, dashTicks: 6, dashRange: 2.7, recoverTicks: 14, cooldownS: 3.0, melee: true },
   },
   {
     id: EnemyKindId.GOBLIN_SHAMAN,
@@ -89,6 +96,9 @@ export const ENEMY_TABLE: EnemyDef[] = [
     dropTiers: [0, 1],
     radius: 0.35,
     scale: 1,
+    // SUPPORT_CHANNEL: kites and heals the pack on a 1s channel — focus + interrupt it.
+    kite: { keepDist: 4.0, fleeInside: 2.8, fleeMul: 1.1 },
+    heal: { amount: 14, radius: 4.0, channelTicks: 20, cooldownS: 8, includesSelf: true },
   },
   {
     id: EnemyKindId.TREANT_BOSS,
@@ -113,6 +123,10 @@ export const ENEMY_TABLE: EnemyDef[] = [
     uniqueDropDefId: bossUniqueId(EnemyKindId.TREANT_BOSS),
     radius: 1.0,
     scale: 2,
+    // Entangling roots: a light chill on every rock + slam.
+    onHitSlow: { mul: 0.6, durationS: 1.5 },
+    patterns: [BossPattern.RADIAL, BossPattern.ARC_SPREAD],
+    summon: { kinds: [EnemyKindId.WOLF, EnemyKindId.GOBLIN_SHAMAN], count: 2, cooldownS: 12, max: 4 },
   },
   // ── Frostpeak (difficulty 2) ──────────────────────────────────────────────
   {
@@ -125,7 +139,7 @@ export const ENEMY_TABLE: EnemyDef[] = [
     attackKind: 'melee',
     attackRange: 0.95,
     attackCooldownTicks: 18,
-    moveSpeed: 3.8,
+    moveSpeed: 5.6, // faster than the player — a frost wolf runs you down
     aggroRadius: 7,
     leashRadius: 14,
     xp: 28,
@@ -135,6 +149,10 @@ export const ENEMY_TABLE: EnemyDef[] = [
     dropTiers: [1, 2],
     radius: 0.45,
     scale: 1,
+    // Frostpeak realm: a frost wolf's bite leaves the limbs sluggish.
+    onHitSlow: { mul: 0.6, durationS: 1.3 },
+    // RELENTLESS pounce: harder-hitting opener, then runs you down and bites.
+    lunge: { standoff: 2.0, dashSpeed: 12, windupTicks: 8, dashTicks: 7, dashRange: 3.2, recoverTicks: 10, cooldownS: 2.6, relentless: true },
   },
   {
     id: EnemyKindId.NORTHMAN_RAIDER,
@@ -158,6 +176,14 @@ export const ENEMY_TABLE: EnemyDef[] = [
     dropTiers: [1, 2],
     radius: 0.45,
     scale: 1,
+    // PHASE_SWITCH: axe-thrower far, braced shoulder-charge up close. The ranged
+    // phase kites (holds axe range, backpedals as you close), then flips to the
+    // lunge charge inside meleeEnter. `kite` is REQUIRED by the ranged phase.
+    phaseSwitch: { meleeEnter: 2.0, meleeExit: 4.0 },
+    kite: { keepDist: 4, fleeInside: 3, fleeMul: 1.0 },
+    guard: { arcDeg: 120, blockMul: 0.5 },
+    lunge: { standoff: 1.8, dashSpeed: 9.0, windupTicks: 8, dashTicks: 6, dashRange: 2.8, recoverTicks: 12, cooldownS: 3.0, melee: true },
+    onHitSlow: { mul: 0.8, durationS: 0.8 },
   },
   {
     id: EnemyKindId.ICE_WRAITH,
@@ -181,6 +207,10 @@ export const ENEMY_TABLE: EnemyDef[] = [
     dropTiers: [1, 2],
     radius: 0.4,
     scale: 1,
+    // Ice shards bite deep — the signature slow of the winter realm.
+    onHitSlow: { mul: 0.5, durationS: 2.0 },
+    // KITER: never lets you close; its deep chill makes a straight chase lethal.
+    kite: { keepDist: 5.0, fleeInside: 3.2, fleeMul: 1.0 },
   },
   {
     id: EnemyKindId.FROST_GIANT_BOSS,
@@ -205,6 +235,10 @@ export const ENEMY_TABLE: EnemyDef[] = [
     uniqueDropDefId: bossUniqueId(EnemyKindId.FROST_GIANT_BOSS),
     radius: 1.1,
     scale: 2,
+    // The Jarl is the slow boss: deep, long chill on every shard + pattern.
+    onHitSlow: { mul: 0.45, durationS: 2.2 },
+    patterns: [BossPattern.AIMED_VOLLEY, BossPattern.SPIRAL, BossPattern.ARC_SPREAD],
+    summon: { kinds: [EnemyKindId.ICE_WRAITH, EnemyKindId.FROST_WOLF], count: 2, cooldownS: 14, max: 3 },
   },
   // ── Sunscorch (difficulty 3) ──────────────────────────────────────────────
   {
@@ -227,6 +261,8 @@ export const ENEMY_TABLE: EnemyDef[] = [
     dropTiers: [2, 3],
     radius: 0.45,
     scale: 1,
+    // WINDUP_STRIKE: a lone bruiser that closes with a big telegraphed charge.
+    lunge: { standoff: 3.0, dashSpeed: 9.5, windupTicks: 10, dashTicks: 8, dashRange: 3.5, recoverTicks: 16, cooldownS: 3.0, melee: true },
   },
   {
     id: EnemyKindId.GIANT_SCARAB,
@@ -248,6 +284,8 @@ export const ENEMY_TABLE: EnemyDef[] = [
     dropTiers: [2, 3],
     radius: 0.5,
     scale: 1,
+    // BURROW_REPOSITION: tanks a hit, dives, and erupts in your face.
+    burrow: { cooldownS: 4, invulnTicks: 12, moveMul: 1.6 },
   },
   {
     id: EnemyKindId.MUMMY_GUARDIAN,
@@ -271,6 +309,9 @@ export const ENEMY_TABLE: EnemyDef[] = [
     dropTiers: [2, 3],
     radius: 0.4,
     scale: 1,
+    // CURSE_ON_HIT kiter: its fireballs weaken your damage for 3s — kill it first.
+    kite: { keepDist: 4.5, fleeInside: 3.0, fleeMul: 1.0 },
+    curse: { outMul: 0.6, durationS: 3 },
   },
   {
     id: EnemyKindId.TOMB_COLOSSUS_BOSS,
@@ -295,6 +336,10 @@ export const ENEMY_TABLE: EnemyDef[] = [
     uniqueDropDefId: bossUniqueId(EnemyKindId.TOMB_COLOSSUS_BOSS),
     radius: 1.1,
     scale: 2,
+    // Crushing sand-laden boulders weigh the player down.
+    onHitSlow: { mul: 0.55, durationS: 1.6 },
+    patterns: [BossPattern.ARC_SPREAD, BossPattern.RADIAL, BossPattern.SPIRAL],
+    summon: { kinds: [EnemyKindId.GIANT_SCARAB, EnemyKindId.MUMMY_GUARDIAN], count: 2, cooldownS: 12, max: 4 },
   },
   // ── Cinderdeep (difficulty 4) ─────────────────────────────────────────────
   {
@@ -317,6 +362,11 @@ export const ENEMY_TABLE: EnemyDef[] = [
     dropTiers: [3, 4],
     radius: 0.35,
     scale: 1,
+    // Cinderdeep: imp claws leave you smouldering.
+    onHitBurn: { dps: 10, durationS: 2 },
+    // Skittish darter that EXPLODES on death — don't finish it in your lap.
+    lunge: { standoff: 1.8, dashSpeed: 10, windupTicks: 6, dashTicks: 6, dashRange: 2.6, recoverTicks: 8, cooldownS: 2.2, packRadius: 4.0, requireAllies: false },
+    deathBlast: { radius: 1.6, damageFrac: 1.0, burnDps: 10, burnDurationS: 2 },
   },
   {
     id: EnemyKindId.ASH_CULTIST,
@@ -340,6 +390,10 @@ export const ENEMY_TABLE: EnemyDef[] = [
     dropTiers: [3, 4],
     radius: 0.4,
     scale: 1,
+    // Cultist fire clings and burns.
+    onHitBurn: { dps: 12, durationS: 2.5 },
+    // The fastest KITER: out-paces you and stacks burn — out-range or herd it.
+    kite: { keepDist: 5.5, fleeInside: 3.5, fleeMul: 1.15 },
   },
   {
     id: EnemyKindId.MAGMA_GOLEM,
@@ -361,6 +415,10 @@ export const ENEMY_TABLE: EnemyDef[] = [
     dropTiers: [3, 4],
     radius: 0.5,
     scale: 1,
+    // Molten fists sear on contact.
+    onHitBurn: { dps: 14, durationS: 2 },
+    // FRONT_GUARD (always): shrugs off frontal hits — circle and strike its flank.
+    guard: { arcDeg: 150, blockMul: 0.4, always: true },
   },
   {
     id: EnemyKindId.INFERNAL_DRAKE_BOSS,
@@ -385,5 +443,322 @@ export const ENEMY_TABLE: EnemyDef[] = [
     uniqueDropDefId: bossUniqueId(EnemyKindId.INFERNAL_DRAKE_BOSS),
     radius: 1.1,
     scale: 2,
+    // Hellfire both chills (concussive wash) and burns — all boss shots slow.
+    onHitSlow: { mul: 0.6, durationS: 1.2 },
+    onHitBurn: { dps: 26, durationS: 3 },
+    patterns: [BossPattern.SPIRAL, BossPattern.AIMED_VOLLEY, BossPattern.ARC_SPREAD],
+    summon: { kinds: [EnemyKindId.FIRE_IMP, EnemyKindId.ASH_CULTIST], count: 2, cooldownS: 12, max: 4 },
+  },
+  // ── Greycairn Keep (difficulty 4) — a disciplined human garrison ───────────
+  {
+    id: EnemyKindId.MAN_AT_ARMS,
+    name: 'Man-at-Arms',
+    map: MapId.CASTLE,
+    boss: false,
+    maxHp: 110,
+    damage: 18,
+    attackKind: 'melee',
+    attackRange: 1.1,
+    attackCooldownTicks: 22,
+    moveSpeed: 3.0,
+    aggroRadius: 6,
+    leashRadius: 15,
+    xp: 46,
+    goldMin: 10,
+    goldMax: 18,
+    dropChance: 0.09,
+    dropTiers: [2, 3],
+    radius: 0.42,
+    scale: 1,
+  },
+  {
+    id: EnemyKindId.CROSSBOWMAN,
+    name: 'Crossbowman',
+    map: MapId.CASTLE,
+    boss: false,
+    maxHp: 95,
+    damage: 17,
+    attackKind: 'ranged',
+    attackRange: 6,
+    attackCooldownTicks: 26, // slow to reload a crossbow (regular-enemy cap)
+    projectileSpeed: 8, // a heavy bolt, fast and flat (ranged-enemy cap)
+    projectileKind: ProjectileKind.SPEAR_BOLT,
+    moveSpeed: 2.8,
+    aggroRadius: 6.5,
+    leashRadius: 14,
+    xp: 50,
+    goldMin: 11,
+    goldMax: 19,
+    dropChance: 0.1,
+    dropTiers: [2, 3],
+    radius: 0.4,
+    scale: 1,
+    // Holds the line at range, backpedalling to keep you in the kill-zone.
+    kite: { keepDist: 6, fleeInside: 3.5, fleeMul: 1.1 },
+  },
+  {
+    id: EnemyKindId.CASTLE_KNIGHT,
+    name: 'Castle Knight',
+    map: MapId.CASTLE,
+    boss: false,
+    maxHp: 150,
+    damage: 22,
+    attackKind: 'melee',
+    attackRange: 1.2,
+    attackCooldownTicks: 24,
+    moveSpeed: 2.5,
+    aggroRadius: 5.5,
+    leashRadius: 16,
+    xp: 56,
+    goldMin: 13,
+    goldMax: 22,
+    dropChance: 0.12,
+    dropTiers: [2, 3],
+    radius: 0.45,
+    scale: 1,
+    // A wall of plate behind a heater shield: frontal blows skip off — flank it.
+    guard: { arcDeg: 150, blockMul: 0.45, always: true },
+  },
+  {
+    id: EnemyKindId.BLACK_CASTELLAN_BOSS,
+    name: 'The Black Castellan',
+    map: MapId.CASTLE,
+    boss: true,
+    maxHp: 1350,
+    damage: 38,
+    attackKind: 'melee',
+    attackRange: 1.7,
+    attackCooldownTicks: 28,
+    projectileSpeed: 7,
+    projectileKind: ProjectileKind.SPEAR_BOLT, // his specials are ordered bolt-volleys
+    moveSpeed: 2.4,
+    aggroRadius: 9,
+    leashRadius: 22,
+    xp: 560,
+    goldMin: 100,
+    goldMax: 220,
+    dropChance: 1,
+    dropTiers: [2, 3],
+    uniqueDropDefId: bossUniqueId(EnemyKindId.BLACK_CASTELLAN_BOSS),
+    radius: 1.05,
+    scale: 2,
+    // Crowned in black plate, shield ever-raised; calls his garrison to the wall.
+    guard: { arcDeg: 120, blockMul: 0.5, always: true },
+    patterns: [BossPattern.AIMED_VOLLEY, BossPattern.ARC_SPREAD, BossPattern.RADIAL],
+    summon: { kinds: [EnemyKindId.MAN_AT_ARMS, EnemyKindId.CROSSBOWMAN], count: 2, cooldownS: 12, max: 4 },
+  },
+  // ── Mistmoor (difficulty 2) — a lone soldier-warlord, NOT a caster boss ─────
+  {
+    id: EnemyKindId.MIRE_WARDEN_BOSS,
+    name: 'The Mire Warden',
+    map: MapId.MIRE,
+    boss: true,
+    maxHp: 620,
+    damage: 22,
+    attackKind: 'melee', // sword is his bread-and-butter; the bow is a cadence
+    attackRange: 1.6,
+    attackCooldownTicks: 24,
+    projectileSpeed: 7,
+    projectileKind: ProjectileKind.ARROW, // a single aimed arrow, like the player's
+    moveSpeed: 2.4,
+    aggroRadius: 9,
+    leashRadius: 22,
+    xp: 220,
+    goldMin: 30,
+    goldMax: 110,
+    dropChance: 1,
+    dropTiers: [1, 2],
+    uniqueDropDefId: bossUniqueId(EnemyKindId.MIRE_WARDEN_BOSS),
+    radius: 0.62, // ~1.5× the Bandit Spearman (0.4); slimmer than the ×2 bosses
+    scale: 1.5,
+    // A man-at-arms, not a sorcerer: shield up behind a 140° guard, a
+    // telegraphed shoulder-charge that drops the shield (open, like the
+    // Spearman's thrust), and a lone arrow at range. NO summon, NO radial bursts.
+    guard: { arcDeg: 140, blockMul: 0.4 },
+    lunge: { standoff: 2.4, dashSpeed: 9, windupTicks: 11, dashTicks: 6, dashRange: 3.4, recoverTicks: 16, cooldownS: 3.2, melee: true },
+    soldier: { arrowCooldownS: 4, arrowMinRange: 3, arrowMaxRange: 9 },
+  },
+  // ── Mawgrove (difficulty 3) — jungle: ambush cat, poison kiter, root brute ──
+  {
+    id: EnemyKindId.STALKER_PANTHER,
+    name: 'Stalker Panther',
+    map: MapId.JUNGLE,
+    boss: false,
+    maxHp: 70,
+    damage: 12,
+    attackKind: 'melee',
+    attackRange: 0.9,
+    attackCooldownTicks: 18,
+    moveSpeed: 5.5, // faster than the player — pounces from the canopy and runs you down
+    aggroRadius: 7,
+    leashRadius: 14,
+    xp: 27,
+    goldMin: 6,
+    goldMax: 11,
+    dropChance: 0.07,
+    dropTiers: [1, 2],
+    radius: 0.4,
+    scale: 1,
+    // Raking claws leave you bleeding (modeled as a burn DoT).
+    onHitBurn: { dps: 7, durationS: 2.5 },
+    // RELENTLESS pounce: opens with a telegraphed leap, then chases + bites (no orbit).
+    lunge: { standoff: 1.5, dashSpeed: 12, windupTicks: 6, dashTicks: 7, dashRange: 3.0, recoverTicks: 8, cooldownS: 2.4, relentless: true },
+  },
+  {
+    id: EnemyKindId.THORNKIN_DARTER,
+    name: 'Thornkin Darter',
+    map: MapId.JUNGLE,
+    boss: false,
+    maxHp: 60,
+    damage: 13,
+    attackKind: 'ranged',
+    attackRange: 5,
+    attackCooldownTicks: 24,
+    projectileSpeed: 7,
+    projectileKind: ProjectileKind.SPEAR_BOLT, // a blown thorn-dart
+    moveSpeed: 2.6,
+    aggroRadius: 6.5,
+    leashRadius: 13,
+    xp: 33,
+    goldMin: 8,
+    goldMax: 14,
+    dropChance: 0.08,
+    dropTiers: [1, 2],
+    radius: 0.4,
+    scale: 1,
+    // Venom darts: a lingering poison (burn DoT) that also saps your strength.
+    onHitBurn: { dps: 6, durationS: 3 },
+    curse: { outMul: 0.65, durationS: 2.5 },
+    // KITER: holds range, backpedals when you close.
+    kite: { keepDist: 4.5, fleeInside: 3.0, fleeMul: 1.05 },
+  },
+  {
+    id: EnemyKindId.STRANGLER_MAWVINE,
+    name: 'Strangler Mawvine',
+    map: MapId.JUNGLE,
+    boss: false,
+    maxHp: 150,
+    damage: 20,
+    attackKind: 'melee',
+    attackRange: 1.0,
+    attackCooldownTicks: 24,
+    moveSpeed: 2.4,
+    aggroRadius: 5.5,
+    leashRadius: 16,
+    xp: 64,
+    goldMin: 13,
+    goldMax: 21,
+    dropChance: 0.09,
+    dropTiers: [1, 2],
+    radius: 0.45,
+    scale: 1,
+    // Entangling vines ROOT you (a deep slow) — lethal when a panther is mid-pounce.
+    onHitSlow: { mul: 0.4, durationS: 2.0 },
+    // FRONT_GUARD (woody bole) + a telegraphed long-reach vine lash.
+    guard: { arcDeg: 130, blockMul: 0.25, moveMul: 0.7 },
+    lunge: { standoff: 2.5, dashSpeed: 9, windupTicks: 10, dashTicks: 8, dashRange: 3.2, recoverTicks: 16, cooldownS: 3.2, melee: true },
+  },
+  {
+    id: EnemyKindId.KORRGAX_BOSS,
+    name: 'Korrgax the Greatfist',
+    map: MapId.JUNGLE,
+    boss: true,
+    maxHp: 920,
+    damage: 36, // melee is his ONLY damage — every knuckle-blow lands heavy
+    attackKind: 'melee',
+    attackRange: 1.7,
+    attackCooldownTicks: 22, // fast hands for a boss
+    moveSpeed: 4.8, // HYPER-MOBILE: outruns the player (4.2)
+    aggroRadius: 9,
+    leashRadius: 22,
+    xp: 380,
+    goldMin: 55,
+    goldMax: 150,
+    dropChance: 1,
+    dropTiers: [1, 2],
+    uniqueDropDefId: bossUniqueId(EnemyKindId.KORRGAX_BOSS),
+    radius: 1.0,
+    scale: 2,
+    // A brief concussive stagger from his heavy blows (no magic, no ranged).
+    onHitSlow: { mul: 0.7, durationS: 0.9 },
+    // APEX BRUISER — NO projectile bursts. A relentless alpha that outpaces the
+    // player and clears the arena in long leaping pounces (routed to tickLunge,
+    // boss-scaled). He CALLS HIS TROOP: waves of weak Mawkin Howler monkeys swarm
+    // in — kill them or get worn down while you chase him.
+    lunge: { standoff: 2.2, dashSpeed: 16, windupTicks: 6, dashTicks: 8, dashRange: 6.5, recoverTicks: 9, cooldownS: 2.2, relentless: true },
+    summon: { kinds: [EnemyKindId.MAWKIN_HOWLER], count: 3, cooldownS: 7, max: 6 },
+  },
+  // ── Korrgax's troop: a tiny, weak swarm monkey (jungle, difficulty 3) ───────
+  {
+    id: EnemyKindId.MAWKIN_HOWLER,
+    name: 'Mawkin Howler',
+    map: MapId.JUNGLE,
+    boss: false,
+    maxHp: 34, // very weak — dies in a hit or two; the threat is the NUMBERS
+    damage: 7,
+    attackKind: 'melee',
+    attackRange: 0.85,
+    attackCooldownTicks: 18,
+    moveSpeed: 4.5, // quick + skittish, like the lava imps
+    aggroRadius: 7,
+    leashRadius: 14,
+    xp: 10,
+    goldMin: 1,
+    goldMax: 4,
+    dropChance: 0.07,
+    dropTiers: [1, 2],
+    radius: 0.35, // tiny
+    scale: 1,
+    // Skittish darter that orbits then pounces — the same harrying kit as the
+    // Fire Imp, minus the burn/death-blast. Weak alone, dangerous in a pack.
+    lunge: { standoff: 1.7, dashSpeed: 9, windupTicks: 5, dashTicks: 6, dashRange: 2.5, recoverTicks: 7, cooldownS: 2.0, requireAllies: false },
+  },
+  // ── Stormcrown (difficulty 7) — the summit's OWN endgame boss ──────────────
+  // A colossal elemental of thundercloud and lightning crowning the peak — makes
+  // the map name literal. A ×2 caster like the Drake but storm-flavoured: forked
+  // LIGHTNING bolts that concuss (hard stun-slow), the full RADIAL/SPIRAL/AIMED/
+  // ARC burst repertoire, and it rouses the mountain's own heavies (magma golems
+  // + ash cultists). Tougher than the Drake — the lava Drake now stays exclusive
+  // to Cinderdeep.
+  {
+    id: EnemyKindId.STORM_TITAN_BOSS,
+    name: 'Storm Titan',
+    map: MapId.SUMMIT,
+    boss: true,
+    maxHp: 4400,
+    damage: 78,
+    attackKind: 'melee',
+    attackRange: 1.8,
+    attackCooldownTicks: 26,
+    projectileSpeed: 8,
+    projectileKind: ProjectileKind.LIGHTNING,
+    moveSpeed: 2.7,
+    aggroRadius: 9,
+    leashRadius: 22,
+    xp: 2100,
+    goldMin: 300,
+    goldMax: 650,
+    dropChance: 1,
+    dropTiers: [4, 5],
+    uniqueDropDefId: bossUniqueId(EnemyKindId.STORM_TITAN_BOSS),
+    radius: 1.0,
+    scale: 2,
+    // Forked lightning concusses: a brief, hard stun-slow on every storm shot.
+    onHitSlow: { mul: 0.45, durationS: 1.0 },
+    patterns: [BossPattern.RADIAL, BossPattern.SPIRAL, BossPattern.AIMED_VOLLEY, BossPattern.ARC_SPREAD],
+    summon: { kinds: [EnemyKindId.MAGMA_GOLEM, EnemyKindId.ASH_CULTIST], count: 2, cooldownS: 12, max: 4 },
   },
 ];
+
+// Apply the global difficulty scaling (config.DIFFICULTY) to every def at load.
+// The numbers above are the hand-tuned RELATIVE strengths; this lifts the whole
+// curve to the "Dark Souls hard" baseline in one pass (damage propagates to
+// melee, projectiles and boss specials, which all read def.damage; maxHp seeds
+// spawned Health). Bosses scale gentler on HP, harder on damage. Rounded so the
+// values stay clean integers.
+for (const def of ENEMY_TABLE) {
+  const dmgMult = def.boss ? DIFFICULTY.BOSS_DAMAGE_MULT : DIFFICULTY.ENEMY_DAMAGE_MULT;
+  const hpMult = def.boss ? DIFFICULTY.BOSS_HP_MULT : DIFFICULTY.ENEMY_HP_MULT;
+  def.damage = Math.round(def.damage * dmgMult);
+  def.maxHp = Math.round(def.maxHp * hpMult);
+}

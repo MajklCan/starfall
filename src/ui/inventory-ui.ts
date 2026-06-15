@@ -4,7 +4,7 @@
  * right-click = drop. Owned by the ui agent.
  */
 
-import { ITEM_TABLE, RARITY_COLORS, sellValue } from '@sim/defs/item-defs';
+import { ITEM_TABLE, RARITY_COLORS, TIER_COLORS, sellValue } from '@sim/defs/item-defs';
 import {
   RARITY_NAMES,
   SLOT_COUNT,
@@ -12,7 +12,7 @@ import {
   TIER_NAMES,
   type SlotIdValue,
 } from '@sim/ids';
-import type { ItemInstance, ItemStats, SimWorld } from '@sim/types';
+import type { ItemDef, ItemInstance, ItemStats, SimWorld } from '@sim/types';
 import { enqueueInput } from '../state';
 import {
   STAT_LABELS,
@@ -33,6 +33,37 @@ export interface ItemTipOpts {
   hint?: string;
 }
 
+/** Human-readable summary of an advanced weapon's special mechanic, or null. */
+const MELEE_STYLE_TEXT: Record<string, string> = {
+  cleave: 'Wide cleave sweep',
+  thrust: 'Long thrust lunge',
+  spin: '360° whirl',
+};
+
+export function weaponEffectText(def: ItemDef): string | null {
+  const w = def.weapon;
+  if (!w) return null;
+  const parts: string[] = [];
+  if (w.comboLength && w.comboLength > 1) parts.push(`${w.comboLength}-hit combo chain`);
+  if (w.attackStyle && MELEE_STYLE_TEXT[w.attackStyle]) parts.push(MELEE_STYLE_TEXT[w.attackStyle]);
+  if (w.slow) parts.push(`Chill ${Math.round((1 - w.slow.mul) * 100)}% for ${w.slow.durationS}s`);
+  if (w.burn) parts.push(`Burn ${Math.round(w.burn.dpsFrac * 100)}% dmg/s for ${w.burn.durationS}s`);
+  if (w.splashRadius) parts.push(`Splash blast ${w.splashRadius} tiles`);
+  if (w.pierce) parts.push(`Pierces ${w.pierce} foes`);
+  if (w.multishot && w.multishot > 1) parts.push(`Fires ${w.multishot} arrows`);
+  return parts.length ? parts.join(' · ') : null;
+}
+
+/** Append the cyan "✦ <effect>" line to a tooltip when the def has a mechanic. */
+function appendEffectLine(tip: HTMLElement, def: ItemDef): void {
+  const fx = weaponEffectText(def);
+  if (!fx) return;
+  const row = el('div', 'sf-tip-effect', `✦ ${fx}`);
+  row.style.color = '#7fd4ff';
+  row.style.fontWeight = '600';
+  tip.appendChild(row);
+}
+
 export function itemTooltip(
   world: SimWorld,
   item: ItemInstance,
@@ -43,15 +74,15 @@ export function itemTooltip(
   const tip = el('div', '');
 
   const name = el('div', 'sf-tip-name', def.name);
-  name.style.color = RARITY_COLORS[item.rarity];
+  name.style.color = TIER_COLORS[def.tier]; // name = tier color (consistent with the icon frame)
   tip.appendChild(name);
-  tip.appendChild(
-    el(
-      'div',
-      'sf-tip-sub',
-      `${RARITY_NAMES[item.rarity]} · ${TIER_NAMES[def.tier]} ${SLOT_NAMES[def.slot]}`
-    )
-  );
+  // Sub-line names the rolled rarity (colored) then the tier + slot.
+  const sub = el('div', 'sf-tip-sub');
+  const rar = el('span', '', RARITY_NAMES[item.rarity]);
+  rar.style.color = RARITY_COLORS[item.rarity];
+  rar.style.fontWeight = '600';
+  sub.append(rar, document.createTextNode(` · ${TIER_NAMES[def.tier]} ${SLOT_NAMES[def.slot]}`));
+  tip.appendChild(sub);
 
   const equipped = opts.compare ? world.player.equipment[def.slot] : null;
   const compareTo = equipped && equipped.uid !== item.uid ? equipped : null;
@@ -78,6 +109,7 @@ export function itemTooltip(
     tip.appendChild(row);
   }
 
+  appendEffectLine(tip, def);
   tip.appendChild(el('div', 'sf-tip-sell', `Sell value: ${sellValue(def, item.rarity)} gold`));
   tip.appendChild(el('div', 'sf-tip-desc', def.desc));
   if (opts.hint) tip.appendChild(el('div', 'sf-tip-hint', opts.hint));
@@ -111,9 +143,9 @@ function renderDoll(world: SimWorld): HTMLElement {
       const def = ITEM_TABLE[item.defId];
       if (def) {
         cell.classList.add('filled');
-        cell.appendChild(itemIcon(def, RARITY_COLORS[item.rarity]));
+        cell.appendChild(itemIcon(def, TIER_COLORS[def.tier], RARITY_COLORS[item.rarity]));
         const nameEl = el('div', 'sf-doll-item', def.name);
-        nameEl.style.color = RARITY_COLORS[item.rarity];
+        nameEl.style.color = TIER_COLORS[def.tier];
         meta.appendChild(nameEl);
         bindTooltip(cell, () => itemTooltip(world, item, { compare: false, hint: 'Click to unequip' }));
         cell.addEventListener('click', () => enqueueInput({ kind: 'unequip', slot }));
@@ -140,7 +172,7 @@ function renderGrid(world: SimWorld): HTMLElement {
       const def = ITEM_TABLE[item.defId];
       if (def) {
         cell.classList.add('filled');
-        cell.appendChild(itemIcon(def, RARITY_COLORS[item.rarity]));
+        cell.appendChild(itemIcon(def, TIER_COLORS[def.tier], RARITY_COLORS[item.rarity]));
         bindTooltip(cell, () =>
           itemTooltip(world, item, { compare: true, hint: 'Click: equip · Right-click: drop' })
         );

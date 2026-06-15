@@ -10,9 +10,13 @@ export const MapId = {
   SNOW: 2,
   DESERT: 3,
   LAVA: 4,
+  MIRE: 5, // Mistmoor — drowned woods (water-maze)
+  SUMMIT: 6, // Stormcrown — volcanic summit (vertical, lava chasms)
+  CASTLE: 7, // Greycairn Keep — medieval fortress (curtain walls, courtyard, keep)
+  JUNGLE: 8, // Mawgrove — overgrown jungle ruins (canopy maze, spore hazards)
 } as const;
 export type MapIdValue = (typeof MapId)[keyof typeof MapId];
-export const ALL_MAP_IDS: readonly MapIdValue[] = [0, 1, 2, 3, 4];
+export const ALL_MAP_IDS: readonly MapIdValue[] = [0, 1, 2, 3, 4, 5, 6, 7, 8];
 
 // ── Resources ───────────────────────────────────────────────────────────────
 export const ResourceId = {
@@ -112,9 +116,42 @@ export const EnemyKindId = {
   ASH_CULTIST: 13,
   MAGMA_GOLEM: 14,
   INFERNAL_DRAKE_BOSS: 15,
+  // Greycairn Keep (medieval garrison)
+  MAN_AT_ARMS: 16,
+  CROSSBOWMAN: 17,
+  CASTLE_KNIGHT: 18,
+  BLACK_CASTELLAN_BOSS: 19,
+  // Mistmoor (its own boss — a soldier warlord, not the reused Treant)
+  MIRE_WARDEN_BOSS: 20,
+  // Mawgrove (jungle — diff 3, parallel to Frostpeak)
+  STALKER_PANTHER: 21,
+  THORNKIN_DARTER: 22,
+  STRANGLER_MAWVINE: 23,
+  KORRGAX_BOSS: 24,
+  // Korrgax's troop — a tiny, weak swarm monkey (summoned + camp-spawned)
+  MAWKIN_HOWLER: 25,
+  // Stormcrown — the storm-wracked summit's OWN boss (replaces the reused drake)
+  STORM_TITAN_BOSS: 26,
 } as const;
 export type EnemyKindIdValue = (typeof EnemyKindId)[keyof typeof EnemyKindId];
-export const ENEMY_KIND_COUNT = 16;
+export const ENEMY_KIND_COUNT = 27;
+
+/**
+ * Boss ranged-attack patterns (EnemyDef.patterns; cycled on special1). Drive
+ * the "learn the pattern, kite, time your hits" loop. Default when a boss
+ * declares no patterns: a single even RADIAL ring (legacy behavior).
+ */
+export const BossPattern = {
+  /** Even ring of projectiles in all directions. */
+  RADIAL: 0,
+  /** Rotating arms whose angle advances each cast — spiraling streams. */
+  SPIRAL: 1,
+  /** Tight cluster fired straight at the player — dodge sideways. */
+  AIMED_VOLLEY: 2,
+  /** Fan/cone of projectiles centered on the player — weave the gaps. */
+  ARC_SPREAD: 3,
+} as const;
+export type BossPatternValue = (typeof BossPattern)[keyof typeof BossPattern];
 
 /** Enemy AI states (EnemyC.state). */
 export const EnemyState = {
@@ -181,9 +218,12 @@ export const TileKind = {
   LAVA: 12,   // unwalkable
   WATER: 13,  // unwalkable
   SCORCHED: 14,
+  COBBLE: 15,     // castle courtyard cobblestone
+  FLAGSTONE: 16,  // castle keep / hall flagstone floor
+  JUNGLE_FLOOR: 17, // Mawgrove lush canopy ground
 } as const;
 export type TileKindValue = (typeof TileKind)[keyof typeof TileKind];
-export const TILE_KIND_COUNT = 15;
+export const TILE_KIND_COUNT = 18;
 
 // ── Decorations (non-interactive scenery; every kind gets a voxel model) ───
 export const DecorKind = {
@@ -225,18 +265,59 @@ export const DecorKind = {
   // woods extras
   DEAD_TREE: 30,
   LOG: 31,
+  // castle (Greycairn Keep)
+  CASTLE_WALL: 32,   // battlemented curtain-wall segment (solid)
+  CASTLE_TOWER: 33,  // round crenellated tower (solid)
+  CASTLE_BANNER: 34, // tall heraldic banner on a pole
+  BRAZIER: 35,       // iron fire-brazier on a tripod
+  WELL: 36,          // stone courtyard well (solid)
+  BARREL: 37,        // wooden supply barrel (solid)
+  // Mistmoor bandit war-camp (the Mire Warden's lair dressing)
+  WAR_TENT: 38,      // hide-and-pole raider tent (solid)
+  PALISADE: 39,      // lashed-log stake wall segment (solid)
+  WAR_BANNER: 40,    // ragged bandit war-banner on a tall pole
+  WEAPON_RACK: 41,   // rack of looted spears & blades
+  WATCHTOWER: 42,    // crude log lookout tower (solid)
+  // Mawgrove (jungle)
+  KAPOK_TREE: 43,    // giant buttressed jungle tree (solid, choppable wood)
+  JUNGLE_FERN: 44,   // broad fern frond cluster (walkable scatter)
+  HANGING_VINE: 45,  // draped liana curtain (walkable scatter)
+  FUNGAL_BLOOM: 46,  // toxic toadstool cluster (walkable; marks spore zones)
+  MOSS_BOULDER: 47,  // moss-furred boulder (solid)
+  JUNGLE_IDOL: 48,   // carved overgrown stone idol (solid, ruin flavor)
+  // Greycairn Keep upgrade — gatehouse works + courtyard detail
+  GATEHOUSE: 49,     // twin-tower battlemented gate arch (solid jambs, walk-through centre)
+  PORTCULLIS: 50,    // raised iron grille in the gate arch (walk-through)
+  DRAWBRIDGE: 51,    // timber span across the moat (walkable)
+  CORNER_TURRET: 52, // slim square crenellated pier capping a wall junction (solid)
+  KNIGHT_STATUE: 53, // heraldic stone knight on a plinth (solid courtyard centerpiece)
+  QUINTAIN: 54,      // training pell / rotating-arm dummy (solid)
+  SHRINE: 55,        // small stone wayshrine with a votive candle (solid)
 } as const;
 export type DecorKindValue = (typeof DecorKind)[keyof typeof DecorKind];
-export const DECOR_KIND_COUNT = 32;
+export const DECOR_KIND_COUNT = 56;
 
 // ── Projectile visual kinds ─────────────────────────────────────────────────
 export const ProjectileKind = {
-  ARROW: 0,        // player bow (low tiers)
+  ARROW: 0,        // player bow (low tiers) + scatter bows
   PLASMA_BOLT: 1,  // player bow (plasma tier)
   FIREBALL: 2,     // shaman / cultist / drake
   ICE_SHARD: 3,    // ice wraith / frost giant
   AXE: 4,          // northman raider thrown axe
   ROCK: 5,         // treant / colossus / golem
+  // ── advanced player-bow projectiles (distinct look per bow archetype) ──
+  FROST_ARROW: 6,  // chill bows (Rimewood)
+  EMBER_ARROW: 7,  // fire bows (Pyroclast)
+  BOMB: 8,         // lobbed splash bows (Bombard)
+  SPEAR_BOLT: 9,   // piercing rail bows (Railstring)
+  // ── thrown alchemy flasks (player-lobbed potions, burst into AoE) ──
+  FLASK_FIRE: 10,  // Firebomb — fiery burst + lingering wildfire
+  FLASK_FROST: 11, // Cryo Flask — frost burst + lingering rime field
+  FLASK_TOXIC: 12, // Plague Vial — lingering poison cloud
+  FLASK_SHOCK: 13, // Thunderclap Vial — concussive burst + knockback
+  FLASK_VOID: 14,  // Singularity Vial — gravity tar well (slow + drain)
+  // ── boss elemental ──
+  LIGHTNING: 15,   // Storm Titan forked lightning bolt
 } as const;
 export type ProjectileKindValue = (typeof ProjectileKind)[keyof typeof ProjectileKind];
 
@@ -250,4 +331,14 @@ export type SoundCueKind =
   | 'build_place' | 'era_advance' | 'travel' | 'respawn'
   | 'buy' | 'sell' | 'equip' | 'error'
   | 'rocket_stage' | 'rocket_launch'
-  | 'ui_click' | 'ui_open' | 'ui_close' | 'echo_blip';
+  | 'ui_click' | 'ui_open' | 'ui_close' | 'echo_blip'
+  // status effects & advanced-weapon mechanics
+  | 'effect_slow' | 'effect_burn' | 'explosion' | 'boss_summon'
+  // advanced-weapon attack sounds (per melee swing style + per bow projectile)
+  | 'slash_heavy' | 'slash_thrust' | 'slash_spin'
+  | 'bow_plasma' | 'bow_frost' | 'bow_fire' | 'bow_bomb' | 'bow_rail'
+  // enemy behavior tells (dodge/flank/interrupt telegraphs)
+  | 'enemy_lunge' | 'spear_thrust' | 'shield_block'
+  | 'cast_channel' | 'cast_interrupt' | 'enemy_burrow' | 'curse_apply'
+  // player dash / dodge
+  | 'dodge';

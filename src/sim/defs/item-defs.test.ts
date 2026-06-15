@@ -83,8 +83,12 @@ describe('ITEM_TABLE catalog invariants', () => {
       [EnemyKindId.FROST_GIANT_BOSS, SlotId.ARMOR],
       [EnemyKindId.TOMB_COLOSSUS_BOSS, SlotId.AMULET],
       [EnemyKindId.INFERNAL_DRAKE_BOSS, SlotId.WEAPON],
+      [EnemyKindId.BLACK_CASTELLAN_BOSS, SlotId.HELMET],
+      [EnemyKindId.MIRE_WARDEN_BOSS, SlotId.RING],
+      [EnemyKindId.KORRGAX_BOSS, SlotId.WEAPON],
+      [EnemyKindId.STORM_TITAN_BOSS, SlotId.BOOTS],
     ];
-    expect(Object.keys(BOSS_UNIQUE_IDS)).toHaveLength(4);
+    expect(Object.keys(BOSS_UNIQUE_IDS)).toHaveLength(8);
     for (const [boss, slot] of expected) {
       const defId = BOSS_UNIQUE_IDS[boss];
       expect(defId, `boss ${boss}`).toBeTypeOf('number');

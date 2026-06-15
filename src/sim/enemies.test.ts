@@ -23,15 +23,18 @@ import {
   Position,
   PrevPosition,
   ProjectileC,
+  StatusEffect,
   enemyQuery,
   projectileQuery,
 } from './components';
 import {
+  BossPattern,
   EnemyKindId,
   EnemyState,
   MapId,
   ProjectileKind,
   TileKind,
+  type BossPatternValue,
   type MapIdValue,
 } from './ids';
 import { ENEMY_TABLE } from './defs/enemy-defs';
@@ -186,6 +189,7 @@ function makeZone(overrides: Partial<SpawnerZone> = {}): SpawnerZone {
     respawnTicks: 5,
     cooldown: 0,
     alive: [],
+    stocked: false,
     ...overrides,
   };
 }
@@ -382,18 +386,39 @@ describe('spawnerSystem', () => {
     }
   });
 
-  it('prunes dead eids and tops the zone back up after the cooldown', () => {
+  it('does NOT refill mid-visit: a killed enemy is not replaced until re-entry', () => {
     pinDef(WOLF_DEF);
     const zone = makeZone();
     const world = setupWild([zone]);
     for (let t = 0; t < 40; t++) spawnerSystem(world);
+    expect(zone.alive.length).toBe(zone.maxAlive);
 
+    // Kill one. No amount of ticking should bring it back while we stay here.
     const dead = zone.alive[0];
     Health.hp[dead] = 0;
-    for (let t = 0; t < zone.respawnTicks + 3; t++) spawnerSystem(world);
+    for (let t = 0; t < zone.respawnTicks + 50; t++) spawnerSystem(world);
 
-    expect(zone.alive.length).toBe(zone.maxAlive);
+    expect(zone.alive.length).toBe(zone.maxAlive - 1);
     expect(zone.alive).not.toContain(dead);
+  });
+
+  it('restocks to maxAlive after leaving and re-entering the map', () => {
+    pinDef(WOLF_DEF);
+    const zone = makeZone();
+    const world = setupWild([zone]);
+    for (let t = 0; t < 40; t++) spawnerSystem(world);
+    Health.hp[zone.alive[0]] = 0;
+    spawnerSystem(world);
+    expect(zone.alive.length).toBe(zone.maxAlive - 1);
+
+    // Leaving the map clears the zone + its stocked flag…
+    despawnMapEntities(world);
+    expect(zone.alive.length).toBe(0);
+    expect(zone.stocked).toBe(false);
+
+    // …and re-entry (next tick on the map) fills it right back up.
+    for (let t = 0; t < 40; t++) spawnerSystem(world);
+    expect(zone.alive.length).toBe(zone.maxAlive);
     for (const eid of zone.alive) expect(Health.hp[eid]).toBeGreaterThan(0);
   });
 
@@ -512,6 +537,372 @@ describe('boss behavior', () => {
   });
 });
 
+// ── Soldier-boss (Mire Warden): sword + shield + charge + a lone arrow ───────
+
+describe('soldier boss', () => {
+  const SOLDIER_DEF = makeDef({
+    id: EnemyKindId.MIRE_WARDEN_BOSS,
+    name: 'Test Warden',
+    boss: true,
+    maxHp: 600,
+    damage: 22,
+    attackKind: 'melee',
+    attackRange: 1.6,
+    attackCooldownTicks: 24,
+    projectileSpeed: 7,
+    projectileKind: ProjectileKind.ARROW,
+    moveSpeed: 2.4,
+    aggroRadius: 10,
+    leashRadius: 30,
+    radius: 0.62,
+    scale: 1.5,
+    guard: { arcDeg: 140, blockMul: 0.4 },
+    lunge: { standoff: 2.4, dashSpeed: 9, windupTicks: 11, dashTicks: 6, dashRange: 3.4, recoverTicks: 16, cooldownS: 3.2, melee: true },
+    soldier: { arrowCooldownS: 4, arrowMinRange: 3, arrowMaxRange: 9 },
+  });
+
+  function setupWarden(px: number, py: number): { world: SimWorld; eid: number } {
+    pinDef(SOLDIER_DEF);
+    const world = setupWild();
+    const eid = spawnEnemy(world, EnemyKindId.MIRE_WARDEN_BOSS, 20, 20);
+    setPlayer(world, px, py);
+    return { world, eid };
+  }
+
+  it('looses exactly ONE aimed arrow at mid range (no radial burst), shield up', () => {
+    const { world, eid } = setupWarden(25, 20); // d = 5 ∈ [3, 9]
+    EnemyC.special1Cd[eid] = 0; // no charge underway
+    EnemyC.special2Cd[eid] = 500; // charge NOT ready (so it shoots, not charges)
+    EnemyC.special3Cd[eid] = 0; // arrow ready
+
+    enemySystem(world);
+
+    // One shaft — not the 8-projectile caster burst.
+    expect(combatMock.spawnProjectile).toHaveBeenCalledTimes(1);
+    const opts = combatMock.spawnProjectile.mock.calls[0][5] as Record<string, unknown>;
+    expect(opts['source']).toBe(1);
+    expect(opts['kind']).toBe(ProjectileKind.ARROW);
+    expect(EnemyC.special3Cd[eid]).toBe(secondsToTicks(4)); // arrow on cooldown
+    expect(EnemyC.enraged[eid]).toBe(1); // shield stays raised while shooting
+  });
+
+  it('commits a telegraphed charge that DROPS the shield (exposed)', () => {
+    const { world, eid } = setupWarden(22.5, 20); // d = 2.5 (charge band, < arrowMinRange)
+    EnemyC.special1Cd[eid] = 0;
+    EnemyC.special2Cd[eid] = 0; // charge ready
+    EnemyC.special3Cd[eid] = 0;
+
+    enemySystem(world);
+
+    expect(world.events.some((e) => e.kind === 'telegraph' && e.variant === 'charge')).toBe(true);
+    expect(EnemyC.special1Cd[eid]).toBe(11 + 6 + 16); // full windup+dash+recover queued
+    expect(EnemyC.special2Cd[eid]).toBe(secondsToTicks(3.2)); // re-arm
+    expect(EnemyC.enraged[eid]).toBe(0); // SHIELD DOWN — open to frontal hits
+    expect(combatMock.spawnProjectile).not.toHaveBeenCalled(); // a charge, not an arrow
+  });
+
+  it('never summons and never fires a radial burst, even enraged at point-blank', () => {
+    const { world, eid } = setupWarden(21.5, 20); // d = 1.5, slam range for a caster
+    Health.hp[eid] = Health.max[eid] * 0.3; // would-be enrage / specials window
+    EnemyC.special1Cd[eid] = 0;
+    EnemyC.special2Cd[eid] = 0;
+    EnemyC.special3Cd[eid] = 0;
+
+    for (let t = 0; t < 30; t++) enemySystem(world);
+
+    // No caster specials: no summon event ever, roster stays at the lone boss.
+    expect(world.events.some((e) => e.kind === 'summon')).toBe(false);
+    expect([...enemyQuery(world.ecs)].length).toBe(1);
+    // In-tick enrage still roars once (latched on patternIdx, not `enraged`).
+    expect(world.soundCues.some((c) => c.kind === 'boss_roar')).toBe(true);
+    expect(EnemyC.patternIdx[eid]).toBe(1);
+  });
+});
+
+// ── Bruiser boss (Korrgax): relentless long lunges, no summon, no projectiles ─
+
+describe('bruiser boss', () => {
+  const BRUISER_DEF = makeDef({
+    id: EnemyKindId.KORRGAX_BOSS,
+    name: 'Test Bruiser',
+    boss: true,
+    maxHp: 900,
+    damage: 30,
+    attackKind: 'melee',
+    attackRange: 1.7,
+    attackCooldownTicks: 22,
+    moveSpeed: 4.8,
+    aggroRadius: 10,
+    leashRadius: 30,
+    radius: 1.0,
+    scale: 2,
+    lunge: { standoff: 2.2, dashSpeed: 16, windupTicks: 6, dashTicks: 8, dashRange: 6.5, recoverTicks: 9, cooldownS: 2.2, relentless: true },
+  });
+
+  function setupBruiser(px: number, py: number): { world: SimWorld; eid: number } {
+    pinDef(BRUISER_DEF);
+    const world = setupWild();
+    const eid = spawnEnemy(world, EnemyKindId.KORRGAX_BOSS, 20, 20);
+    setPlayer(world, px, py);
+    return { world, eid };
+  }
+
+  it('commits a relentless leaping lunge and NEVER fires a projectile burst', () => {
+    const { world, eid } = setupBruiser(25, 20); // d = 5 ∈ the pounce band
+    EnemyC.state[eid] = EnemyState.CHASE;
+    let telegraphed = false;
+    for (let i = 0; i < 10 && !telegraphed; i++) {
+      enemySystem(world);
+      telegraphed = world.events.some((e) => e.kind === 'telegraph' && e.variant === 'lunge');
+    }
+    expect(telegraphed).toBe(true); // a leaping pounce, not a radial burst
+    expect(combatMock.spawnProjectile).not.toHaveBeenCalled(); // pure melee — no projectiles
+  });
+
+  it('a summon-LESS bruiser never fires any caster special, and still enrages below 35% hp', () => {
+    const { world, eid } = setupBruiser(21, 20); // d = 1 (slam range for a caster)
+    Health.hp[eid] = Health.max[eid] * 0.3;
+    for (let t = 0; t < 30; t++) enemySystem(world);
+    expect(world.events.some((e) => e.kind === 'summon')).toBe(false); // no adds (no summon cfg)
+    expect([...enemyQuery(world.ecs)].length).toBe(1); // roster stays the lone boss
+    expect(EnemyC.enraged[eid]).toBe(1); // standard boss enrage still applies
+    expect(world.soundCues.some((c) => c.kind === 'boss_roar')).toBe(true);
+  });
+
+  it('a bruiser WITH a summon calls its troop (summon special fires) but still no projectiles', () => {
+    pinDef(makeDef({
+      ...BRUISER_DEF,
+      summon: { kinds: [EnemyKindId.MAWKIN_HOWLER], count: 2, cooldownS: 7, max: 4 },
+    }));
+    pinDef(makeDef({ id: EnemyKindId.MAWKIN_HOWLER, name: 'Test Monkey', maxHp: 30, radius: 0.35, moveSpeed: 4.5 }));
+    const world = setupWild();
+    const eid = spawnEnemy(world, EnemyKindId.KORRGAX_BOSS, 20, 20);
+    setPlayer(world, 22, 20);
+    EnemyC.state[eid] = EnemyState.CHASE;
+    EnemyC.special3Cd[eid] = 0; // summon ready
+    let summoned = false;
+    for (let i = 0; i < 10 && !summoned; i++) {
+      enemySystem(world);
+      summoned = world.events.some((e) => e.kind === 'summon' && e.enemyKind === EnemyKindId.MAWKIN_HOWLER);
+    }
+    expect(summoned).toBe(true); // the monkey troop answers the call
+    expect(combatMock.spawnProjectile).not.toHaveBeenCalled(); // still no projectile bursts
+  });
+});
+
+// ── Effects: chill, burn, summons, patterns ─────────────────────────────────
+
+describe('enemy on-hit effects', () => {
+  it('a chilling melee enemy slows the player on a connecting hit', () => {
+    const def = pinDef(
+      makeDef({ id: EnemyKindId.WOLF, name: 'Frost Test', onHitSlow: { mul: 0.5, durationS: 2 } })
+    );
+    const world = setupWild();
+    const eid = spawnEnemy(world, EnemyKindId.WOLF, 20, 20);
+    setPlayer(world, 20 + def.attackRange, 20);
+    EnemyC.atkCd[eid] = 0;
+
+    enemySystem(world);
+
+    expect(combatMock.damagePlayer).toHaveBeenCalled();
+    expect(StatusEffect.slowTicks[world.player.eid]).toBeGreaterThan(0);
+    expect(StatusEffect.slowMul[world.player.eid]).toBeCloseTo(0.5, 5);
+  });
+
+  it('a chilled enemy chases more slowly than an unchilled one', () => {
+    pinDef(WOLF_DEF);
+    const world = setupWild();
+    const fast = spawnEnemy(world, EnemyKindId.WOLF, 20, 20);
+    const slow = spawnEnemy(world, EnemyKindId.WOLF, 20, 24);
+    EnemyC.state[fast] = EnemyState.CHASE;
+    EnemyC.state[slow] = EnemyState.CHASE;
+    StatusEffect.slowTicks[slow] = 100;
+    StatusEffect.slowMul[slow] = 0.5;
+    setPlayer(world, 30, 22); // east of both, inside aggro, outside attack range
+
+    const fx0 = Position.x[fast];
+    const sx0 = Position.x[slow];
+    enemySystem(world);
+    const fastStep = Position.x[fast] - fx0;
+    const slowStep = Position.x[slow] - sx0;
+
+    expect(fastStep).toBeGreaterThan(0);
+    expect(slowStep).toBeGreaterThan(0);
+    expect(slowStep).toBeLessThan(fastStep);
+  });
+});
+
+describe('boss variety', () => {
+  const SUMMONER = makeDef({
+    id: EnemyKindId.TREANT_BOSS,
+    name: 'Test Summoner',
+    boss: true,
+    maxHp: 400,
+    moveSpeed: 2.5,
+    aggroRadius: 10,
+    leashRadius: 30,
+    projectileSpeed: 6,
+    projectileKind: ProjectileKind.ROCK,
+    scale: 2,
+    onHitSlow: { mul: 0.5, durationS: 2 },
+    summon: { kinds: [EnemyKindId.WOLF], count: 2, cooldownS: 10, max: 2 },
+  });
+
+  it('summons helper units on special3 while engaged, capped at max', () => {
+    pinDef(SUMMONER);
+    pinDef(WOLF_DEF);
+    const world = setupWild();
+    const eid = spawnEnemy(world, EnemyKindId.TREANT_BOSS, 20, 20);
+    setPlayer(world, 22, 20); // engaged
+    EnemyC.special1Cd[eid] = 500;
+    EnemyC.special2Cd[eid] = 500;
+    EnemyC.special3Cd[eid] = 0;
+
+    const before = [...enemyQuery(world.ecs)].length;
+    enemySystem(world);
+    expect([...enemyQuery(world.ecs)].length).toBe(before + 2);
+    expect(world.events.some((e) => e.kind === 'summon')).toBe(true);
+    expect(world.soundCues.some((c) => c.kind === 'boss_summon')).toBe(true);
+
+    // Already at cap (max 2): a second wave adds nothing.
+    EnemyC.special3Cd[eid] = 0;
+    const mid = [...enemyQuery(world.ecs)].length;
+    enemySystem(world);
+    expect([...enemyQuery(world.ecs)].length).toBe(mid);
+  });
+
+  it('attaches the boss on-hit slow to every pattern projectile', () => {
+    pinDef(SUMMONER);
+    const world = setupWild();
+    const eid = spawnEnemy(world, EnemyKindId.TREANT_BOSS, 20, 20);
+    setPlayer(world, 22, 20);
+    EnemyC.special1Cd[eid] = 0;
+    EnemyC.special2Cd[eid] = 500;
+    EnemyC.special3Cd[eid] = 500;
+
+    enemySystem(world);
+    expect(combatMock.spawnProjectile).toHaveBeenCalledTimes(8); // default RADIAL
+    const opts = combatMock.spawnProjectile.mock.calls[0][5] as Record<string, unknown>;
+    expect(opts['slowMul']).toBe(0.5);
+    expect(opts['slowTicks']).toBe(secondsToTicks(2));
+  });
+});
+
+describe('boss patterns (special1)', () => {
+  const patternBoss = (patterns: BossPatternValue[]): EnemyDef =>
+    makeDef({
+      id: EnemyKindId.TREANT_BOSS,
+      name: 'Pattern Boss',
+      boss: true,
+      maxHp: 400,
+      moveSpeed: 2.5,
+      aggroRadius: 10,
+      leashRadius: 30,
+      projectileSpeed: 6,
+      projectileKind: ProjectileKind.ROCK,
+      scale: 2,
+      patterns,
+    });
+
+  /** Fire one special1 cast in isolation; return the projectile count. */
+  function fireSpecial1(world: SimWorld, eid: number): number {
+    EnemyC.special1Cd[eid] = 0;
+    EnemyC.special2Cd[eid] = 500;
+    EnemyC.special3Cd[eid] = 500;
+    combatMock.spawnProjectile.mockClear();
+    enemySystem(world);
+    return combatMock.spawnProjectile.mock.calls.length;
+  }
+
+  it('SPIRAL fires 3 arms and advances patternPhase', () => {
+    pinDef(patternBoss([BossPattern.SPIRAL]));
+    const world = setupWild();
+    const eid = spawnEnemy(world, EnemyKindId.TREANT_BOSS, 20, 20);
+    setPlayer(world, 24, 20);
+    const phase0 = EnemyC.patternPhase[eid];
+    expect(fireSpecial1(world, eid)).toBe(3);
+    expect(EnemyC.patternPhase[eid]).toBeGreaterThan(phase0);
+  });
+
+  it('AIMED_VOLLEY fires a tight 5-shot cluster', () => {
+    pinDef(patternBoss([BossPattern.AIMED_VOLLEY]));
+    const world = setupWild();
+    const eid = spawnEnemy(world, EnemyKindId.TREANT_BOSS, 20, 20);
+    setPlayer(world, 25, 20);
+    expect(fireSpecial1(world, eid)).toBe(5);
+  });
+
+  it('ARC_SPREAD fires a 7-shot fan', () => {
+    pinDef(patternBoss([BossPattern.ARC_SPREAD]));
+    const world = setupWild();
+    const eid = spawnEnemy(world, EnemyKindId.TREANT_BOSS, 20, 20);
+    setPlayer(world, 25, 20);
+    expect(fireSpecial1(world, eid)).toBe(7);
+  });
+
+  it('cycles patternIdx through a multi-pattern list (RADIAL → ARC_SPREAD)', () => {
+    pinDef(patternBoss([BossPattern.RADIAL, BossPattern.ARC_SPREAD]));
+    const world = setupWild();
+    const eid = spawnEnemy(world, EnemyKindId.TREANT_BOSS, 20, 20);
+    setPlayer(world, 22, 20);
+    expect(fireSpecial1(world, eid)).toBe(8); // RADIAL first
+    expect(fireSpecial1(world, eid)).toBe(7); // then ARC_SPREAD
+  });
+});
+
+describe('combined slow + burn enemies', () => {
+  it('arms a slow+burn boss projectile with all four effect keys', () => {
+    pinDef(
+      makeDef({
+        id: EnemyKindId.TREANT_BOSS,
+        name: 'Hellfire Boss',
+        boss: true,
+        maxHp: 400,
+        moveSpeed: 2.5,
+        aggroRadius: 10,
+        leashRadius: 30,
+        projectileSpeed: 6,
+        projectileKind: ProjectileKind.FIREBALL,
+        scale: 2,
+        onHitSlow: { mul: 0.6, durationS: 1.2 },
+        onHitBurn: { dps: 20, durationS: 3 },
+      })
+    );
+    const world = setupWild();
+    const eid = spawnEnemy(world, EnemyKindId.TREANT_BOSS, 20, 20);
+    setPlayer(world, 22, 20);
+    EnemyC.special1Cd[eid] = 0;
+    EnemyC.special2Cd[eid] = 500;
+    EnemyC.special3Cd[eid] = 500;
+
+    enemySystem(world);
+    const opts = combatMock.spawnProjectile.mock.calls[0][5] as Record<string, unknown>;
+    expect(opts['slowMul']).toBe(0.6);
+    expect(opts['slowTicks']).toBe(secondsToTicks(1.2));
+    expect(opts['burnDps']).toBe(20);
+    expect(opts['burnTicks']).toBe(secondsToTicks(3));
+  });
+
+  it('applies BOTH slow and burn to the player on a melee connect', () => {
+    const def = pinDef(
+      makeDef({
+        id: EnemyKindId.WOLF,
+        name: 'Ember-Frost',
+        onHitSlow: { mul: 0.5, durationS: 2 },
+        onHitBurn: { dps: 10, durationS: 2 },
+      })
+    );
+    const world = setupWild();
+    const eid = spawnEnemy(world, EnemyKindId.WOLF, 20, 20);
+    setPlayer(world, 20 + def.attackRange, 20);
+    EnemyC.atkCd[eid] = 0;
+
+    enemySystem(world);
+    expect(StatusEffect.slowTicks[world.player.eid]).toBeGreaterThan(0);
+    expect(StatusEffect.burnTicks[world.player.eid]).toBeGreaterThan(0);
+  });
+});
+
 // ── despawnMapEntities ──────────────────────────────────────────────────────
 
 describe('despawnMapEntities', () => {
@@ -539,5 +930,157 @@ describe('despawnMapEntities', () => {
     expect(zone.alive.length).toBe(0);
     // The player survives the purge.
     expect(hasComponent(world.ecs, Position, world.player.eid)).toBe(true);
+  });
+});
+
+// ── Non-boss behavior archetypes ─────────────────────────────────────────────
+
+describe('behavior archetypes', () => {
+  it('KITER backpedals when the player closes inside fleeInside', () => {
+    pinDef(makeDef({
+      id: EnemyKindId.ICE_WRAITH,
+      name: 'Test Kiter',
+      attackKind: 'ranged',
+      attackRange: 5,
+      projectileKind: ProjectileKind.ICE_SHARD,
+      aggroRadius: 8,
+      kite: { keepDist: 5, fleeInside: 3.2, fleeMul: 1.0 },
+    }));
+    const world = setupWild();
+    setPlayer(world, 30, 30);
+    const e = spawnEnemy(world, EnemyKindId.ICE_WRAITH, 31.5, 30, 255); // 1.5 tiles away (inside fleeInside)
+    EnemyC.state[e] = EnemyState.ATTACK;
+    const d0 = distSq(Position.x[e], Position.y[e], 30, 30);
+    for (let i = 0; i < 6; i++) enemySystem(world);
+    const d1 = distSq(Position.x[e], Position.y[e], 30, 30);
+    expect(d1).toBeGreaterThan(d0); // it retreated from the player
+  });
+
+  it('PACK_LUNGE: a lone wolf never commits a lunge, but a pair does', () => {
+    pinDef(makeDef({
+      id: EnemyKindId.WOLF,
+      name: 'Pack Wolf',
+      aggroRadius: 8,
+      lunge: { standoff: 2.0, dashSpeed: 9, windupTicks: 6, dashTicks: 7, dashRange: 2.8, recoverTicks: 10, cooldownS: 2.5, packRadius: 4, requireAllies: true },
+    }));
+
+    // Lone wolf — orbits, never telegraphs a lunge.
+    const lone = setupWild();
+    setPlayer(lone, 30, 30);
+    const w1 = spawnEnemy(lone, EnemyKindId.WOLF, 32, 30, 255);
+    EnemyC.state[w1] = EnemyState.CHASE;
+    EnemyC.special2Cd[w1] = 0; // lunge armed
+    for (let i = 0; i < 20; i++) enemySystem(lone);
+    expect(lone.events.some((ev) => ev.kind === 'telegraph')).toBe(false);
+
+    // A pair — one commits a telegraphed lunge.
+    const pack = setupWild();
+    setPlayer(pack, 30, 30);
+    const a = spawnEnemy(pack, EnemyKindId.WOLF, 32, 30, 255);
+    const b = spawnEnemy(pack, EnemyKindId.WOLF, 30, 32, 255);
+    EnemyC.state[a] = EnemyState.CHASE;
+    EnemyC.state[b] = EnemyState.CHASE;
+    EnemyC.special2Cd[a] = 0;
+    EnemyC.special2Cd[b] = 0;
+    let telegraphed = false;
+    for (let i = 0; i < 20 && !telegraphed; i++) {
+      enemySystem(pack);
+      telegraphed = pack.events.some((ev) => ev.kind === 'telegraph');
+    }
+    expect(telegraphed).toBe(true);
+  });
+
+  it('PHASE_SWITCH ranged phase never crashes when the def omits `kite`', () => {
+    // Regression: a phaseSwitch enemy (e.g. the Northman Raider) routes its
+    // ranged phase through tickKite. A def that declares phaseSwitch but NO
+    // `kite` must fall back to DEFAULT_KITE rather than throw
+    // `undefined.fleeInside` and freeze the whole game (the Frostpeak hang).
+    pinDef(makeDef({
+      id: EnemyKindId.NORTHMAN_RAIDER,
+      name: 'Kiteless Phaser',
+      attackKind: 'ranged',
+      attackRange: 4,
+      projectileKind: ProjectileKind.AXE,
+      projectileSpeed: 7,
+      aggroRadius: 8,
+      phaseSwitch: { meleeEnter: 2.0, meleeExit: 4.0 },
+      lunge: { standoff: 1.8, dashSpeed: 9, windupTicks: 8, dashTicks: 6, dashRange: 2.8, recoverTicks: 12, cooldownS: 3, melee: true },
+      // deliberately NO `kite` field — the bug that hung the sim
+    }));
+    const world = setupWild();
+    setPlayer(world, 30, 30);
+    const e = spawnEnemy(world, EnemyKindId.NORTHMAN_RAIDER, 33, 30, 255); // 3 tiles → ranged phase
+    EnemyC.state[e] = EnemyState.ATTACK;
+    EnemyC.atkCd[e] = 0;
+    expect(() => {
+      for (let i = 0; i < 5; i++) enemySystem(world);
+    }).not.toThrow();
+    expect(combatMock.spawnProjectile).toHaveBeenCalled(); // still throws axes at range
+  });
+});
+
+// ── Lunge enemies always draw blood (lone-wolf circle-no-bite fix) ────────────
+
+describe('lunge enemies bite reliably', () => {
+  const lungeDef = (requireAllies: boolean): EnemyDef =>
+    makeDef({
+      id: EnemyKindId.WOLF,
+      name: 'Bite Wolf',
+      attackRange: 0.9,
+      aggroRadius: 12,
+      leashRadius: 40,
+      lunge: { standoff: 1.5, dashSpeed: 9, windupTicks: 6, dashTicks: 7, dashRange: 2.8, recoverTicks: 10, cooldownS: 2.2, packRadius: 4, requireAllies },
+    });
+
+  it('a LONE wolf commits lunges and damages the player (no allies needed)', () => {
+    pinDef(lungeDef(false));
+    const world = setupWild();
+    setPlayer(world, 30, 30);
+    const e = spawnEnemy(world, EnemyKindId.WOLF, 32, 30, 255); // alone, just out of reach
+    EnemyC.state[e] = EnemyState.CHASE;
+
+    let bit = false;
+    for (let i = 0; i < 160 && !bit; i++) {
+      enemySystem(world);
+      bit = combatMock.damagePlayer.mock.calls.length > 0;
+    }
+    expect(bit).toBe(true); // before the fix it would circle forever, never biting
+  });
+
+  it('opportunistic-bites when in reach even while the lunge is gated', () => {
+    pinDef(lungeDef(true)); // requireAllies → a lone wolf can never commit a lunge
+    const world = setupWild();
+    setPlayer(world, 30, 30);
+    const e = spawnEnemy(world, EnemyKindId.WOLF, 30.7, 30, 255); // inside attackRange, alone
+    EnemyC.state[e] = EnemyState.CHASE;
+
+    enemySystem(world); // first engaged tick: in reach + off cooldown → snap
+    expect(combatMock.damagePlayer).toHaveBeenCalled();
+  });
+
+  it('a RELENTLESS wolf runs the player down and bites — no standoff orbit', () => {
+    pinDef(makeDef({
+      id: EnemyKindId.WOLF,
+      name: 'Relentless Wolf',
+      attackRange: 0.9,
+      aggroRadius: 12,
+      leashRadius: 40,
+      moveSpeed: 5.4,
+      lunge: { standoff: 1.5, dashSpeed: 11, windupTicks: 6, dashTicks: 7, dashRange: 3.0, recoverTicks: 8, cooldownS: 2.5, relentless: true },
+    }));
+    const world = setupWild();
+    setPlayer(world, 30, 30);
+    const e = spawnEnemy(world, EnemyKindId.WOLF, 36, 30, 255); // 6 tiles out, lone
+    EnemyC.state[e] = EnemyState.CHASE;
+
+    let bit = false;
+    for (let i = 0; i < 120 && !bit; i++) {
+      enemySystem(world);
+      bit = combatMock.damagePlayer.mock.calls.length > 0;
+    }
+    expect(bit).toBe(true);
+    // It closed into melee and stayed there — an orbiter would park at the
+    // standoff band (~1.9 tiles), never this close.
+    expect(Math.sqrt(distSq(Position.x[e], Position.y[e], 30, 30))).toBeLessThan(1.3);
   });
 });

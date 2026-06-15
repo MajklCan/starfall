@@ -37,6 +37,22 @@ const MAP_META: Record<MapIdValue, { blurb: string; resources: ResourceIdValue[]
     blurb: 'Lava channels and black glass. Everything here wants you on fire.',
     resources: [ResourceId.OBSIDIAN],
   },
+  5: {
+    blurb: 'A drowned Greenwood — black meres and sunken causeways. The old things rotted, not died.',
+    resources: [ResourceId.WOOD, ResourceId.STONE],
+  },
+  6: {
+    blurb: "Stacked basalt mesas over bottomless lava chasms. The drake's eyrie. Few climb it twice.",
+    resources: [ResourceId.OBSIDIAN, ResourceId.SULFUR],
+  },
+  7: {
+    blurb: 'A walled medieval keep — moat, curtain walls, a cobbled bailey. The Black Castellan holds it, and his garrison holds the wall.',
+    resources: [ResourceId.STONE, ResourceId.IRON],
+  },
+  8: {
+    blurb: 'Mawgrove: a canopy maze strangling a lost ziggurat. Stalking cats, blow-dart kin, and the silverback Korrgax — mind the spore clouds.',
+    resources: [ResourceId.WOOD, ResourceId.STONE, ResourceId.CRYSTAL],
+  },
 };
 
 export const travelPanel: PanelDef = {
@@ -51,7 +67,11 @@ export const travelPanel: PanelDef = {
       el('div', 'sf-shop-note', "ECHO's matter-bridge links every waystone. Travel is free; survival is not.")
     );
     const grid = el('div', 'sf-travel-grid');
-    for (const mapId of ALL_MAP_IDS) {
+    // Cards are listed in ascending difficulty (BASE = home, then 1…6).
+    const ordered = [...ALL_MAP_IDS].sort(
+      (a, b) => MAP_TABLE[a].difficulty - MAP_TABLE[b].difficulty
+    );
+    for (const mapId of ordered) {
       const def = MAP_TABLE[mapId];
       const meta = MAP_META[mapId];
       const here = world.mapId === mapId;

@@ -236,36 +236,65 @@ function buildBanditSpearman(facing: Facing8, anim: string, frame: number): Voxe
   put(2, -1, 11, P.TUNIC_GREEN); // brim overhanging the eyes
   put(2, 0, 11, P.TUNIC_GREEN);
 
+  // Round wooden shield on the OFF (right, +side) arm — this is the FRONT_GUARD
+  // enemy, so the raised shield is his identity: he turtles behind it and only
+  // drops it to lunge. `frontF` = how far forward the disc sits; `baseZ` = its
+  // centre height (lowered when he commits a thrust = open + punishable).
+  const drawShield = (frontF: number, baseZ: number): void => {
+    for (let s = -1; s <= 3; s++) {
+      for (let z = baseZ - 3; z <= baseZ + 3; z++) {
+        const ds = s - 1;
+        const dz = (z - baseZ) * 0.8;
+        const rr = ds * ds + dz * dz;
+        if (rr > 6.6) continue;
+        // Bright STEEL rim band outlines the disc against the dark body; a
+        // painted brick-red field inside reads instantly as a shield (the brown
+        // wood version vanished into his leather). Inner field stays warmer at
+        // the very centre so the boss has something to sit on.
+        put(frontF, s, z, rr > 4.0 ? P.STEEL : P.TUNIC_RED);
+        put(frontF - 1, s, z, P.WOOD_D); // plank backing / edge thickness
+      }
+    }
+    // Brass boss dome at the centre — the unmistakable focal "this is a shield".
+    put(frontF, 1, baseZ, P.BRASS);
+    put(frontF, 1, baseZ + 1, P.BRASS);
+    put(frontF, 0, baseZ, P.BRASS);
+    put(frontF, 2, baseZ, P.GOLD);
+    // Dark plank seams radiating from the boss for a hand-built-shield read.
+    put(frontF, 1, baseZ + 2, P.WOOD_D);
+    put(frontF, 1, baseZ - 2, P.WOOD_D);
+    // Off-forearm braced behind the shield, gripping the boss.
+    line(0, 2, 7, frontF - 1, 1, baseZ, P.TUNIC_BROWN);
+    put(frontF - 1, 1, baseZ, P.SKIN);
+  };
+
   // Arms + the long spear (WOOD_L shaft, STEEL leaf tip).
   if (windup) {
-    // Spear level at the shoulder, pulled back, both hands set.
+    // Spear level at the shoulder, pulled back; shield still up and braced.
     line(-4, -2, 8, 3, -2, 8, P.WOOD_L);
     put(4, -2, 8, P.STEEL);
     put(5, -2, 8, P.STEEL);
     line(0, -2, 7, -2, -2, 8, P.TUNIC_BROWN);
     put(-2, -2, 8, P.SKIN);
-    line(0, 2, 7, 1, 2, 5, P.TUNIC_BROWN);
-    put(1, 2, 5, P.SKIN);
+    drawShield(3, 7);
   } else if (strike) {
-    // Full thrust — tip way out front.
+    // Full thrust — tip way out front, shield DROPPED to the hip (he's open).
     line(-1, -2, 8, 7, -2, 8, P.WOOD_L);
     put(8, -2, 8, P.STEEL);
     put(9, -2, 8, P.STEEL);
     put(8, -2, 9, P.STEEL);
     line(0, -2, 7, 2, -2, 8, P.TUNIC_BROWN);
     put(2, -2, 8, P.SKIN);
-    line(0, 2, 7, 2, 1, 7, P.TUNIC_BROWN);
-    put(2, 1, 7, P.SKIN);
+    drawShield(2, 4);
   } else {
-    // Spear carried upright; free arm swings while walking.
+    // Braced guard stance: spear carried upright, shield up and forward.
     line(0, -2, 7, 1, -2, 5, P.TUNIC_BROWN);
     line(1, -2, 1, 1, -2, 15, P.WOOD_L);
     put(1, -2, 6, P.LEATHER_D); // grip wrap
     put(1, -2, 5, P.SKIN); // hand
     put(1, -2, 16, P.STEEL);
     put(1, -2, 17, P.STEEL);
-    line(0, 2, 7, -stride, 2, 4, P.TUNIC_BROWN);
-    put(-stride, 2, 4, P.SKIN);
+    drawShield(3, 7);
   }
 
   return voxels();

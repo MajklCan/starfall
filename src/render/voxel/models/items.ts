@@ -518,6 +518,117 @@ function buildRockProjectile(): Voxel[] {
   return voxels(c);
 }
 
+// ── Advanced player-bow projectiles (distinct per archetype) ─────────────────
+
+/** Rimewood Bow — pale icy arrow that drags foes to a crawl. */
+function buildFrostArrowProjectile(): Voxel[] {
+  const c = mk();
+  line(c, 1, 1, 1, 4, 1, 1, P.ICE_M); // frozen shaft
+  put(c, 5, 1, 1, P.SNOW_L); // bright frozen point
+  put(c, 0, 1, 1, P.ICE_L); // tail + rime fletching
+  put(c, 0, 1, 2, P.ICE_L);
+  put(c, 0, 1, 0, P.ICE_L);
+  put(c, 0, 0, 1, P.ICE_L);
+  put(c, 0, 2, 1, P.ICE_L);
+  put(c, 2, 0, 1, P.ICE_D); // icy facet
+  put(c, 3, 1, 2, P.SNOW_L); // frost glint
+  return voxels(c);
+}
+
+/** Pyroclast Lance — smouldering ember bolt that clings and burns. */
+function buildEmberArrowProjectile(): Voxel[] {
+  const c = mk();
+  line(c, 1, 1, 1, 4, 1, 1, P.LAVA_M); // smouldering shaft
+  put(c, 5, 1, 1, P.LAVA_BRIGHT); // white-hot tip
+  put(c, 0, 1, 1, P.EMBER); // ember tail
+  put(c, 0, 1, 2, P.EMBER);
+  put(c, 0, 1, 0, P.EMBER);
+  put(c, 1, 2, 1, P.LAVA_L); // flame lick
+  put(c, 2, 0, 1, P.EMBER); // trailing spark
+  put(c, 3, 2, 1, P.LAVA_BRIGHT);
+  return voxels(c);
+}
+
+/** Bombard Bow — a chunky lobbed charge that bursts on landing. */
+function buildBombProjectile(): Voxel[] {
+  const c = mk();
+  for (let x = 1; x <= 3; x++) {
+    for (let y = 0; y <= 2; y++) {
+      for (let z = 0; z <= 2; z++) {
+        const corner = (x === 1 || x === 3) && (y === 0 || y === 2) && (z === 0 || z === 2);
+        if (!corner) put(c, x, y, z, P.BASALT_M);
+      }
+    }
+  }
+  box(c, 1, 0, 0, 3, 0, 2, P.BASALT_D); // shadowed underside
+  put(c, 2, 2, 1, P.BASALT_L); // casing highlight
+  put(c, 2, 1, 2, P.ECHO_CYAN); // charge rune glint
+  put(c, 4, 2, 1, P.EMBER); // glowing fuse spark (leading top)
+  return voxels(c);
+}
+
+/** Railstring Piercer — long sleek metal bolt that punches through ranks. */
+function buildSpearBoltProjectile(): Voxel[] {
+  const c = mk();
+  line(c, 0, 1, 1, 4, 1, 1, P.IRON); // long heavy shaft
+  put(c, 5, 1, 1, P.SWORD_BLADE); // honed point
+  put(c, 4, 1, 1, P.STEEL); // bright neck
+  put(c, 0, 1, 1, P.STEEL); // tail cap
+  put(c, 1, 1, 2, P.STEEL); // stabilizer fins
+  put(c, 1, 1, 0, P.STEEL);
+  put(c, 3, 1, 1, P.ECHO_CYAN); // energized rail core
+  return voxels(c);
+}
+
+// ── Thrown alchemy flasks (corked bottles, cork leads the tumble) ────────────
+
+/**
+ * A small corked bottle: a rounded liquid body, a glass glint, a glass neck and
+ * a wooden cork at the leading tip. `liquid` colours the brew, `accent` is the
+ * bright bubble/glow inside it — so each potion reads at a glance even mid-air.
+ * (Fire/frost flasks also pick up the projectile burn/frost tint in flight.)
+ */
+function buildFlaskProjectile(liquid: number, accent: number): Voxel[] {
+  const c = mk();
+  const glass = P.ICE_L;
+  for (let x = 1; x <= 3; x++) {
+    for (let y = 0; y <= 2; y++) {
+      for (let z = 0; z <= 2; z++) {
+        const corner = (x === 1 || x === 3) && (y === 0 || y === 2) && (z === 0 || z === 2);
+        if (!corner) put(c, x, y, z, liquid); // rounded glass body, liquid-filled
+      }
+    }
+  }
+  put(c, 0, 1, 1, liquid); // rounded back
+  put(c, 2, 0, 2, glass); // glass glint on the shoulder
+  put(c, 2, 1, 2, accent); // bright bubble in the brew
+  put(c, 4, 1, 1, glass); // glass neck
+  put(c, 5, 1, 1, P.WOOD_M); // cork (leading tip)
+  return voxels(c);
+}
+
+const buildFireFlask = (): Voxel[] => buildFlaskProjectile(P.LAVA_L, P.LAVA_BRIGHT);
+const buildFrostFlask = (): Voxel[] => buildFlaskProjectile(P.WATER_L, P.SNOW_L);
+const buildToxicFlask = (): Voxel[] => buildFlaskProjectile(P.SKIN_GREEN, P.NAV_LIGHT_GREEN);
+const buildShockFlask = (): Voxel[] => buildFlaskProjectile(P.SOLAR_BLUE, P.WATER_FOAM);
+const buildVoidFlask = (): Voxel[] => buildFlaskProjectile(P.OBSIDIAN_M, P.OBSIDIAN_SHEEN);
+
+/** Storm Titan forked lightning — a jagged cyan bolt with a near-white hot core. */
+function buildLightningBolt(): Voxel[] {
+  const c = mk();
+  // Jagged main shaft zig-zagging forward (+x); core hot, edges cyan.
+  put(c, 0, 1, 1, P.CRYSTAL_M); // trailing tail
+  put(c, 1, 1, 2, P.PLASMA_CORE);
+  put(c, 2, 1, 1, P.PLASMA_GLOW);
+  put(c, 3, 1, 0, P.PLASMA_CORE);
+  put(c, 4, 1, 1, P.PLASMA_GLOW);
+  put(c, 5, 1, 1, P.PLASMA_GLOW); // leading tip (hottest)
+  // A short fork crackling off the midpoint.
+  put(c, 3, 0, 1, P.PLASMA_CORE);
+  put(c, 4, 2, 2, P.CRYSTAL_L);
+  return voxels(c);
+}
+
 // ── Manifest ─────────────────────────────────────────────────────────────────
 
 const ITEM_ICON_KINDS = ['sword', 'bow', 'helmet', 'armor', 'boots', 'ring', 'amulet'] as const;
@@ -567,6 +678,18 @@ const PROJECTILE_ENTRIES: StaticModelEntry[] = [
   { key: `vx-proj-${ProjectileKind.ICE_SHARD}`, voxelW: 4, originY: 0.5, build: buildIceShardProjectile },
   { key: `vx-proj-${ProjectileKind.AXE}`, voxelW: 4, originY: 0.5, build: buildAxeProjectile },
   { key: `vx-proj-${ProjectileKind.ROCK}`, voxelW: 4, originY: 0.5, build: buildRockProjectile },
+  { key: `vx-proj-${ProjectileKind.FROST_ARROW}`, voxelW: 4, originY: 0.5, build: buildFrostArrowProjectile },
+  { key: `vx-proj-${ProjectileKind.EMBER_ARROW}`, voxelW: 4, originY: 0.5, build: buildEmberArrowProjectile },
+  { key: `vx-proj-${ProjectileKind.BOMB}`, voxelW: 4, originY: 0.5, build: buildBombProjectile },
+  { key: `vx-proj-${ProjectileKind.SPEAR_BOLT}`, voxelW: 4, originY: 0.5, build: buildSpearBoltProjectile },
+  // Thrown alchemy flasks.
+  { key: `vx-proj-${ProjectileKind.FLASK_FIRE}`, voxelW: 4, originY: 0.5, build: buildFireFlask },
+  { key: `vx-proj-${ProjectileKind.FLASK_FROST}`, voxelW: 4, originY: 0.5, build: buildFrostFlask },
+  { key: `vx-proj-${ProjectileKind.FLASK_TOXIC}`, voxelW: 4, originY: 0.5, build: buildToxicFlask },
+  { key: `vx-proj-${ProjectileKind.FLASK_SHOCK}`, voxelW: 4, originY: 0.5, build: buildShockFlask },
+  { key: `vx-proj-${ProjectileKind.FLASK_VOID}`, voxelW: 4, originY: 0.5, build: buildVoidFlask },
+  // Boss elemental.
+  { key: `vx-proj-${ProjectileKind.LIGHTNING}`, voxelW: 4, originY: 0.5, build: buildLightningBolt },
 ];
 
 // ── Resource icons (vx-res-<ResourceId>, HUD bar + cost chips) ──────────────

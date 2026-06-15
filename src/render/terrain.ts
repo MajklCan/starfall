@@ -126,6 +126,12 @@ const TILE_VARIANTS: Record<TileKindValue, [number, number, number, number]> = {
   [TileKind.LAVA]: [0xe04f10, 0xd44508, 0xee5e18, 0xda4a0c],
   [TileKind.WATER]: [0x346e98, 0x2e6690, 0x3a76a0, 0x316a94],
   [TileKind.SCORCHED]: [0x3a2e24, 0x342a20, 0x42342a, 0x382c22],
+  // Castle: warm-grey cobbled bailey + paler dressed-flagstone keep floor.
+  [TileKind.COBBLE]: [0x807a72, 0x767066, 0x8a847b, 0x7b756c],
+  [TileKind.FLAGSTONE]: [0x9e998f, 0x938e84, 0xa8a399, 0x979289],
+  // Mawgrove: humid canopy floor — deeper, mossier and more saturated than
+  // FOREST_FLOOR, with a damp blue-green undertone (shaded by the canopy).
+  [TileKind.JUNGLE_FLOOR]: [0x33522a, 0x2c4a24, 0x3b5d30, 0x2f4d28],
 };
 
 /** Tiny deterministic int hash (no RNG needed — bake-time texture detail). */
@@ -188,6 +194,15 @@ const CLIFF_BASALT: CliffStyle = {
   strataAlpha: 0.5,
   seam: P.EMBER,
 };
+// Mawgrove banks — wet earth faces with a moss-green top lip and mossy strata
+// streaks (overgrown ruins, root-bound soil).
+const CLIFF_JUNGLE: CliffStyle = {
+  lip: P.TREE_CANOPY_M,
+  right: P.DIRT_M,
+  left: shade(P.DIRT_D, 0.86),
+  strata: shade(P.TREE_CANOPY_D, 0.9),
+  strataAlpha: 0.42,
+};
 
 const CLIFF_BY_MAP: Record<number, CliffStyle> = {
   [MapId.BASE]: CLIFF_EARTH,
@@ -195,6 +210,10 @@ const CLIFF_BY_MAP: Record<number, CliffStyle> = {
   [MapId.SNOW]: CLIFF_ICE,
   [MapId.DESERT]: CLIFF_SAND,
   [MapId.LAVA]: CLIFF_BASALT,
+  [MapId.MIRE]: CLIFF_EARTH, // drowned woods — mossy earthen banks
+  [MapId.SUMMIT]: CLIFF_BASALT, // volcanic summit — black basalt faces
+  [MapId.CASTLE]: CLIFF_SAND, // keep — warm dressed-stone faces (sandstone-toned)
+  [MapId.JUNGLE]: CLIFF_JUNGLE, // Mawgrove — wet earthen banks with mossy lips
 };
 
 // ── Geometry helpers ─────────────────────────────────────────────────────────
@@ -326,6 +345,27 @@ function drawDetail(
         diamondPt(h, i);
         g.fillStyle(i % 2 === 0 ? P.TREE_CANOPY_D : P.DIRT_M, 0.7); // leaf litter
         g.fillRect(sx + PT.x, sy + PT.y, 2, 1);
+      }
+      break;
+    }
+    case TileKind.JUNGLE_FLOOR: {
+      // Dense, humid floor: dark fallen-leaf litter scattered widely, with a
+      // few bright moss highlights catching the canopy light. Deterministic
+      // hashes only (diamondPt over h, h%N gating) — mirrors FOREST_FLOOR.
+      for (let i = 0; i < 7; i++) {
+        diamondPt(h, i);
+        g.fillStyle(i % 2 === 0 ? P.TREE_CANOPY_D : shade(top, 0.6), 0.72); // dark leaf litter
+        g.fillRect(sx + PT.x, sy + PT.y, 2, 1);
+      }
+      for (let i = 7; i < 11; i++) {
+        diamondPt(h, i);
+        g.fillStyle(i % 2 === 0 ? P.TREE_CANOPY_L : shade(top, 1.32), 0.75); // bright moss highlight
+        g.fillRect(sx + PT.x, sy + PT.y - 1, 1, 2);
+      }
+      if (h % 6 === 0) {
+        diamondPt(h, 11);
+        g.fillStyle(P.SULFUR_M, 0.45); // stray spore / decaying fleck
+        g.fillRect(sx + PT.x, sy + PT.y, 1, 1);
       }
       break;
     }

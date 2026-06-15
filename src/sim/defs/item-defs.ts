@@ -14,6 +14,7 @@
 import { ECONOMY } from '../../config';
 import {
   EnemyKindId,
+  ProjectileKind,
   RARITY_MULT,
   SlotId,
   TierId,
@@ -22,7 +23,7 @@ import {
   type SlotIdValue,
   type TierIdValue,
 } from '../ids';
-import type { ItemDef, PartialItemStats } from '../types';
+import type { ItemDef, PartialItemStats, WeaponEffectDef } from '../types';
 
 // ── Stat curves by tier (0..5). Tier roughly doubles power. ────────────────
 const WPN_DMG = [4, 9, 18, 36, 70, 140];
@@ -363,6 +364,237 @@ function buildCatalog(): { table: ItemDef[]; bossUniques: Record<number, number>
     modelKind: 'sword',
     desc: 'A fang that remembers fire. It holds your grudges for you.',
   });
+  unique(EnemyKindId.BLACK_CASTELLAN_BOSS, {
+    name: "Castellan's Crowned Sallet",
+    slot: SlotId.HELMET,
+    tier: TierId.CRYSTAL,
+    era: TierId.CRYSTAL as number as EraIdValue,
+    baseStats: { armor: 22, maxHp: 70, critChance: 0.06 },
+    goldCost: 0,
+    unique: true,
+    modelKind: 'helmet',
+    desc: 'He held this keep against three sieges. He will not hold it against you.',
+  });
+  unique(EnemyKindId.MIRE_WARDEN_BOSS, {
+    name: "Warden's Sigil",
+    slot: SlotId.RING,
+    tier: TierId.STEEL,
+    era: TierId.STEEL as number as EraIdValue,
+    baseStats: { critChance: 0.07, maxHp: 44, moveSpeed: 0.25 },
+    goldCost: 0,
+    unique: true,
+    modelKind: 'ring',
+    desc: 'A bandit-king ringed every causeway with stakes and called it a kingdom. The ring outlasted the king.',
+  });
+  unique(EnemyKindId.KORRGAX_BOSS, {
+    name: 'Greatfist Maul',
+    slot: SlotId.WEAPON,
+    tier: TierId.CRYSTAL,
+    era: TierId.CRYSTAL as number as EraIdValue,
+    baseStats: { damage: 50, critChance: 0.06, maxHp: 55 },
+    goldCost: 0,
+    unique: true,
+    modelKind: 'sword',
+    desc: 'Korrgax swung this stone-knotted log like a twig. In your hands it is merely devastating.',
+  });
+  unique(EnemyKindId.STORM_TITAN_BOSS, {
+    name: 'Stormstride Greaves',
+    slot: SlotId.BOOTS,
+    tier: TierId.PLASMA,
+    era: TierId.PLASMA as number as EraIdValue,
+    baseStats: { moveSpeed: 0.8, critChance: 0.07, armor: 12, maxHp: 48 },
+    goldCost: 0,
+    unique: true,
+    modelKind: 'boots',
+    desc: 'The Storm Titan never walked the peak — it arrived, between heartbeats, wherever the lightning struck. Now so do you.',
+  });
+
+  // ── Advanced shop weapons (ids 76+) — bought, not dropped. Each trades a
+  // little raw damage for a MECHANIC: chill, burn, cleave/splash, lunge/reach,
+  // multishot, pierce, or a combo chain. They are spread EARLY→late so a player
+  // tastes varied combat from the opening hours: the first splash (Warcleaver),
+  // chill, and 2-hit chain land at CRUDE (tier 0, available from the start), the
+  // reach/lunge and multishot at IRON (tier 1), with progressively stronger
+  // versions arriving each tier up to the PLASMA capstones. Each is priced above
+  // its tier's budget weapon, so the catalog tests' "cheapest weapon == damage
+  // curve" invariant is untouched.
+  const adv = (
+    tier: TierIdValue,
+    slot: SlotIdValue,
+    modelKind: string,
+    name: string,
+    desc: string,
+    baseStats: PartialItemStats,
+    costMult: number,
+    weapon: WeaponEffectDef
+  ): void => {
+    table.push({
+      id: table.length,
+      name,
+      slot,
+      tier,
+      era: tier as number as EraIdValue,
+      baseStats,
+      goldCost: cost(tier, costMult),
+      modelKind,
+      desc,
+      weapon,
+      shopOnly: true, // forged-to-order: bought at the Blacksmith, never dropped
+    });
+  };
+
+  // Melee — distinct swing styles (slash / cleave / thrust / spin) + combo
+  // chains (some chain 2 hits, some 3). Front-loaded: the cleave (splash) and the
+  // chill 2-hit chain are CRUDE-tier (sold from the very start), the burning lunge
+  // (reach) is IRON, then 3-hit flurry, frost-cleave and the PLASMA nova scale up.
+  // Damage tracks each weapon's (lowered) tier — the mechanic, not raw power, is
+  // the draw; cost stays above the tier's budget sword.
+  adv(
+    TierId.CRUDE, SlotId.WEAPON, 'sword', 'Frostbite Sabre',
+    'A quick frost sabre — a chilling one-two that leaves the struck wading through deep snow.',
+    { damage: 4, critChance: 0.02, attackSpeed: 0.05 }, 1.8,
+    { slow: { mul: 0.6, durationS: 1.5 }, attackStyle: 'slash', comboLength: 2, label: 'Chill · 2-hit' }
+  );
+  adv(
+    TierId.CRUDE, SlotId.WEAPON, 'sword', 'Warcleaver',
+    'Too heavy to fence with — so do not. One wide swing hits the whole mob at once.',
+    { damage: 5 }, 2.0,
+    { splashRadius: 1.6, splashDamageFrac: 0.6, attackStyle: 'cleave', label: 'Cleave' }
+  );
+  adv(
+    TierId.IRON, SlotId.WEAPON, 'sword', 'Cinderbrand Estoc',
+    'A long burning thrust that skewers from a polite distance. What it pierces keeps cooking.',
+    { damage: 9, critChance: 0.03 }, 1.9,
+    { burn: { dpsFrac: 0.5, durationS: 3 }, attackStyle: 'thrust', label: 'Burn · Lunge' }
+  );
+  adv(
+    TierId.STEEL, SlotId.WEAPON, 'sword', 'Tempest Flurry',
+    'A feather-light triple blade. Three strikes land before a heavier sword finishes one.',
+    { damage: 14, critChance: 0.04, attackSpeed: 0.1 }, 2.05,
+    { attackStyle: 'slash', comboLength: 3, label: 'Flurry · 3-hit' }
+  );
+  adv(
+    TierId.CRYSTAL, SlotId.WEAPON, 'sword', 'Glacius Greatblade',
+    'A wall of blue glass. The cold arrives first, the wide edge a heartbeat later.',
+    { damage: 30, critChance: 0.05 }, 2.3,
+    { slow: { mul: 0.5, durationS: 1.8 }, splashRadius: 1.8, splashDamageFrac: 0.5, attackStyle: 'cleave', label: 'Frost Cleave' }
+  );
+  adv(
+    TierId.PLASMA, SlotId.WEAPON, 'sword', 'Starfall Sunderer',
+    'Hull-breaker repurposed: a whirling three-hit combo that ends in a contained apocalypse.',
+    { damage: 120, critChance: 0.06, attackSpeed: 0.1 }, 2.6,
+    { splashRadius: 2.2, splashDamageFrac: 0.7, burn: { dpsFrac: 0.4, durationS: 2.5 }, attackStyle: 'spin', comboLength: 3, label: 'Nova · 3-hit' }
+  );
+
+  // Bows — each archetype fires a distinct projectile at its own speed:
+  //   frost arrow (chill), arrow fan (volley), slow bomb lob (blast),
+  //   hypersonic spear-bolt (pierce), ember bolt (inferno). Front-loaded too: the
+  //   chill bow is CRUDE-tier, the multishot volley is IRON, the splash lob is
+  //   STEEL, with pierce and the PLASMA inferno scaling up. Damage tracks tier.
+  adv(
+    TierId.CRUDE, SlotId.BOW, 'bow', 'Rimewood Bow',
+    'Strung with frozen sinew. Each shaft trails a breath of winter that drags foes to a crawl.',
+    { damage: 3, projectileSpeed: 8 }, 1.8,
+    { slow: { mul: 0.6, durationS: 1.6 }, projectileKind: ProjectileKind.FROST_ARROW, shotSpeed: 8, label: 'Chill' }
+  );
+  adv(
+    TierId.IRON, SlotId.BOW, 'bow', 'Triple-String Bow',
+    'Three strings, one loose — a fan of fast, light arrows. Subtlety was never the brief.',
+    { damage: 6, projectileSpeed: 11 }, 2.0,
+    { multishot: 3, spreadRad: 0.45, shotSpeed: 11, label: 'Volley' }
+  );
+  adv(
+    TierId.STEEL, SlotId.BOW, 'bow', 'Bombard Bow',
+    'Lobs a slow charge that bursts on landing. Aim at the floor; let the floor do the rest.',
+    { damage: 14, projectileSpeed: 6 }, 2.1,
+    { splashRadius: 1.6, splashDamageFrac: 1.0, projectileKind: ProjectileKind.BOMB, shotSpeed: 6, label: 'Blast' }
+  );
+  adv(
+    TierId.CRYSTAL, SlotId.BOW, 'bow', 'Railstring Piercer',
+    'Accelerates a heavy bolt past good manners. It does not stop at the first regret.',
+    { damage: 28, projectileSpeed: 16 }, 2.2,
+    { pierce: 3, projectileKind: ProjectileKind.SPEAR_BOLT, shotSpeed: 16, label: 'Pierce' }
+  );
+  adv(
+    TierId.PLASMA, SlotId.BOW, 'bow', 'Pyroclast Lance',
+    'Fires a bolt of contained sunfire that clings and burns. Bring water. A lot of water.',
+    { damage: 100, projectileSpeed: 13 }, 2.5,
+    {
+      burn: { dpsFrac: 0.5, durationS: 3 },
+      splashRadius: 1.4,
+      splashDamageFrac: 0.6,
+      projectileKind: ProjectileKind.EMBER_ARROW,
+      shotSpeed: 13,
+      label: 'Inferno',
+    }
+  );
+
+  // ── Dash trinkets (ids continue after the advanced weapons) — rings/amulets
+  // built around the dodge. Recovery rings refill the stamina bar faster;
+  // stamina amulets enlarge the pool so it holds 2+ dash charges (DASH cost =
+  // 100 stamina each), and high tiers / lucky rarity rolls push to triple-dash
+  // and beyond. Droppable + Blacksmith-stocked like the rest of the catalog.
+  const dashTrinket = (
+    tier: TierIdValue,
+    slot: SlotIdValue,
+    name: string,
+    desc: string,
+    baseStats: PartialItemStats,
+    costMult: number
+  ): void => {
+    table.push({
+      id: table.length,
+      name,
+      slot,
+      tier,
+      era: tier as number as EraIdValue,
+      baseStats,
+      goldCost: cost(tier, costMult),
+      modelKind: slot === SlotId.RING ? 'ring' : 'amulet',
+      desc,
+    });
+  };
+
+  // Recovery rings — the bar comes back sooner (one charge per ~10s base).
+  dashTrinket(
+    TierId.IRON, SlotId.RING, 'Quickwind Band',
+    'A featherweight ring that hums when you move. The breath comes back to your legs a little quicker.',
+    { staminaRegen: 0.25 }, 0.9
+  );
+  dashTrinket(
+    TierId.STEEL, SlotId.RING, 'Kinetic Loop',
+    'A clockwork gyro on a steel band — it banks the momentum of every step and pays it back as wind.',
+    { staminaRegen: 0.4, moveSpeed: 0.08 }, 1.1
+  );
+  dashTrinket(
+    TierId.OBSIDIAN, SlotId.RING, 'Flywheel Signet',
+    'A spun-glass flywheel that never quite stops. Your dodges return noticeably faster.',
+    { staminaRegen: 0.6 }, 1.4
+  );
+
+  // Stamina amulets — a deeper pool BANKS more dash charges (each dash = 100
+  // stamina). Tuned so a second charge is a mid-late reward and a THIRD is a
+  // late-late, high-rarity ceiling (a Plasma capstone, or a Legendary Obsidian).
+  dashTrinket(
+    TierId.STEEL, SlotId.AMULET, 'Reserve Cell Pendant',
+    'A salvaged power cell on a cord. A little extra in the tank — a lucky roll buys a second dash.',
+    { maxStamina: 60, staminaRegen: 0.1 }, 1.2
+  );
+  dashTrinket(
+    TierId.CRYSTAL, SlotId.AMULET, 'Twin-Cell Amulet',
+    'Two crystal cells in series. The bar runs long; a good roll earns you that second dodge.',
+    { maxStamina: 80, staminaRegen: 0.15 }, 1.4
+  );
+  dashTrinket(
+    TierId.OBSIDIAN, SlotId.AMULET, 'Capacitor Bank',
+    'A bandolier of obsidian capacitors. A reliable second dash — and a third when it rolls hot.',
+    { maxStamina: 115, staminaRegen: 0.2 }, 1.6
+  );
+  dashTrinket(
+    TierId.PLASMA, SlotId.AMULET, 'Phantom Core',
+    'A sliver of the drive core, still ticking. Blink across the field — twice, or thrice at its finest.',
+    { maxStamina: 130, staminaRegen: 0.3, moveSpeed: 0.15 }, 1.8
+  );
 
   return { table, bossUniques };
 }

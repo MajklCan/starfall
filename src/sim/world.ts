@@ -5,8 +5,8 @@
  *
  * Tick order:
  *   PrevPosition copy → drain inputs → player cooldowns/regen/respawn →
- *   enemySystem → projectileSystem → deathSystem → pickupSystem →
- *   spawnerSystem → nodeRespawnSystem → productionSystem → tick++
+ *   enemySystem → projectileSystem → statusSystem → deathSystem →
+ *   pickupSystem → spawnerSystem → nodeRespawnSystem → productionSystem → tick++
  */
 
 import { addComponent, addEntity, createWorld } from 'bitecs';
@@ -18,10 +18,11 @@ import {
   PlayerTag,
   Position,
   PrevPosition,
+  StatusEffect,
   dirFromVector,
   positionQuery,
 } from './components';
-import { MapId, RESOURCE_COUNT, ResourceId, type MapIdValue, EraId } from './ids';
+import { ALL_MAP_IDS, MapId, RESOURCE_COUNT, ResourceId, type MapIdValue, EraId } from './ids';
 import { Rng } from './rng';
 import {
   pushEcho,
@@ -31,19 +32,32 @@ import {
   type SimInput,
   type SimWorld,
 } from './types';
-import { applySlash, applyShoot, deathSystem, projectileSystem } from './combat';
+import {
+  applyDash,
+  applySlash,
+  applyShoot,
+  applyThrowPotion,
+  deathSystem,
+  environmentalHazardSystem,
+  hazardSystem,
+  projectileSystem,
+  statusSystem,
+} from './combat';
 import { despawnMapEntities, enemySystem, spawnerSystem } from './enemies';
 import {
   addToInventory,
   applyBuyItem,
   applyBuyPotion,
+  applyBuyPotionId,
   applyDropItem,
   applyEquip,
   applySellItem,
   applyUnequip,
   applyUsePotion,
+  applyUsePotionId,
   computeDerivedStats,
   grantStartingKit,
+  tickBuffs,
 } from './inventory';
 import {
   applyBuild,
@@ -53,6 +67,15 @@ import {
 } from './buildings';
 import { generateMap } from './map-gen';
 import { ITEM_TABLE } from './defs/item-defs';
+
+/** Reset an entity's transient debuffs (used at spawn and on respawn). */
+function clearStatus(eid: number): void {
+  StatusEffect.slowTicks[eid] = 0;
+  StatusEffect.slowMul[eid] = 1;
+  StatusEffect.burnTicks[eid] = 0;
+  StatusEffect.burnDps[eid] = 0;
+  StatusEffect.slowDrTicks[eid] = 0;
+}
 
 // ── Creation ────────────────────────────────────────────────────────────────
 
@@ -74,25 +97,39 @@ export function createSimWorld(seed: number): SimWorld {
     era: EraId.MEDIEVAL,
     buildings: [],
     groundItems: [],
+    hazards: [],
+    thrownPotions: new Map(),
     player: {
       eid: -1,
       level: 1,
       xp: 0,
       potions: 1,
       greaterPotions: 0,
+      potionCounts: {},
+      activeBuffs: [],
       equipment: new Array(7).fill(null),
       inventory: new Array(PLAYER.INVENTORY_SIZE).fill(null),
       slashCd: 0,
       shootCd: 0,
       potionCd: 0,
+      throwCd: 0,
+      stamina: PLAYER.BASE_MAX_STAMINA,
+      dashTicks: 0,
+      iframeTicks: 0,
+      dashDirX: 1,
+      dashDirY: 0,
       aimX: 0,
       aimY: 0,
       respawnTicks: 0,
       kills: 0,
       deaths: 0,
+      comboStep: 0,
+      comboWindow: 0,
+      curseOutMul: 1,
+      curseTicks: 0,
     },
     rocket: { stage: 0, launched: false },
-    bossesKilled: [false, false, false, false, false],
+    bossesKilled: ALL_MAP_IDS.map(() => false),
     bossEid: -1,
     nextUid: 1,
     echoSeen: {},
@@ -109,6 +146,8 @@ export function createSimWorld(seed: number): SimWorld {
   addComponent(ecs, Health, eid);
   addComponent(ecs, PlayerTag, eid);
   addComponent(ecs, HurtFlash, eid);
+  addComponent(ecs, StatusEffect, eid);
+  clearStatus(eid);
   Position.x[eid] = map.playerSpawn.x;
   Position.y[eid] = map.playerSpawn.y;
   PrevPosition.x[eid] = map.playerSpawn.x;
@@ -262,9 +301,12 @@ export function step(world: SimWorld): void {
   // 3. Player cooldowns, movement, regen, respawn.
   playerSystem(world, moveX, moveY);
 
-  // 4..6. Enemies, projectiles, deaths/loot.
+  // 4..6. Enemies, projectiles, status DoT/slow decay, hazard clouds, deaths/loot.
   enemySystem(world);
   projectileSystem(world);
+  statusSystem(world);
+  hazardSystem(world);
+  environmentalHazardSystem(world);
   deathSystem(world);
 
   // 7. Ground pickups.
@@ -293,8 +335,17 @@ function applyInput(world: SimWorld, input: SimInput): void {
     case 'shoot':
       if (!dead) applyShoot(world, input.tx, input.ty);
       break;
+    case 'dash':
+      if (!dead) applyDash(world, input.dx, input.dy);
+      break;
     case 'usePotion':
       if (!dead) applyUsePotion(world);
+      break;
+    case 'usePotionId':
+      if (!dead) applyUsePotionId(world, input.potionId);
+      break;
+    case 'throwPotion':
+      if (!dead) applyThrowPotion(world, input.potionId, input.tx, input.ty);
       break;
     case 'travel':
       if (!dead) applyTravel(world, input.mapId);
@@ -310,6 +361,9 @@ function applyInput(world: SimWorld, input: SimInput): void {
       break;
     case 'buyPotion':
       applyBuyPotion(world, input.greater);
+      break;
+    case 'buyPotionId':
+      applyBuyPotionId(world, input.potionId);
       break;
     case 'equip':
       applyEquip(world, input.invIdx);
@@ -341,7 +395,16 @@ function playerSystem(world: SimWorld, moveX: number, moveY: number): void {
   if (p.slashCd > 0) p.slashCd--;
   if (p.shootCd > 0) p.shootCd--;
   if (p.potionCd > 0) p.potionCd--;
+  if (p.throwCd > 0) p.throwCd--;
+  if (p.iframeTicks > 0) p.iframeTicks--; // dodge invulnerability
+  tickBuffs(world); // count down + expire timed drink buffs
+  if (p.curseTicks > 0 && --p.curseTicks === 0) p.curseOutMul = 1; // CURSE_ON_HIT expiry
   if (HurtFlash.ticks[eid] > 0) HurtFlash.ticks[eid]--;
+  // Drop the melee combo if the chain window lapses before the next swing.
+  if (p.comboWindow > 0) {
+    p.comboWindow--;
+    if (p.comboWindow === 0) p.comboStep = 0;
+  }
 
   // Dead: count down, then respawn at base.
   if (p.respawnTicks > 0) {
@@ -350,12 +413,30 @@ function playerSystem(world: SimWorld, moveX: number, moveY: number): void {
     return;
   }
 
-  // Movement (input is a tile-space vector, len ≤ 1).
-  if (moveX !== 0 || moveY !== 0) {
+  // Movement. A dash overrides input — it shoots along the locked direction at
+  // DASH_SPEED, ignoring chill (escaping the slow is the point), and still
+  // collides (no dashing through walls). Otherwise normal chill-slowed input.
+  if (p.dashTicks > 0) {
+    const dashDist = PLAYER.DASH_SPEED / SIM.TICK_HZ;
+    const map = currentMap(world);
+    const moved = moveCircle(
+      map,
+      Position.x[eid],
+      Position.y[eid],
+      p.dashDirX * dashDist,
+      p.dashDirY * dashDist,
+      PLAYER.COLLISION_RADIUS
+    );
+    Position.x[eid] = moved.x;
+    Position.y[eid] = moved.y;
+    Facing.dir[eid] = dirFromVector(p.dashDirX, p.dashDirY);
+    p.dashTicks--;
+  } else if (moveX !== 0 || moveY !== 0) {
     const len = Math.hypot(moveX, moveY);
     const nx = moveX / len;
     const ny = moveY / len;
-    const dist = world.stats.moveSpeed / SIM.TICK_HZ;
+    const slowMul = StatusEffect.slowTicks[eid] > 0 ? StatusEffect.slowMul[eid] : 1;
+    const dist = (world.stats.moveSpeed * slowMul) / SIM.TICK_HZ;
     const map = currentMap(world);
     const moved = moveCircle(
       map,
@@ -368,6 +449,18 @@ function playerSystem(world: SimWorld, moveX: number, moveY: number): void {
     Position.x[eid] = moved.x;
     Position.y[eid] = moved.y;
     Facing.dir[eid] = dirFromVector(nx, ny);
+  }
+
+  // Dash stamina regen — a FLAT rate: one dash-charge (DASH_STAMINA_COST) comes
+  // back every PLAYER.STAMINA_RECOVER_S, sped up by staminaRegen gear. Crucially
+  // this does NOT scale with the pool: a bigger bar lets you BANK more charges,
+  // it does not refill them faster. So multi-dash amulets are burst capacity you
+  // then have to wait out — not a faster, spammier dash.
+  if (p.stamina < world.stats.maxStamina) {
+    const regenPerTick =
+      (PLAYER.DASH_STAMINA_COST / (PLAYER.STAMINA_RECOVER_S * SIM.TICK_HZ)) *
+      (1 + world.stats.staminaRegen);
+    p.stamina = Math.min(world.stats.maxStamina, p.stamina + regenPerTick);
   }
 
   // Regen (boosted at the Crash Site).
@@ -391,7 +484,14 @@ function respawnPlayer(world: SimWorld): void {
   Position.y[p.eid] = map.playerSpawn.y;
   PrevPosition.x[p.eid] = map.playerSpawn.x;
   PrevPosition.y[p.eid] = map.playerSpawn.y;
+  p.activeBuffs = []; // buffs fade on death
+  world.stats = computeDerivedStats(world);
+  Health.max[p.eid] = world.stats.maxHp;
   Health.hp[p.eid] = world.stats.maxHp;
+  p.stamina = world.stats.maxStamina; // respawn with a full dash bar
+  p.dashTicks = 0;
+  p.iframeTicks = 0;
+  clearStatus(p.eid); // don't carry chill/burn through death
   pushEvent(world, { kind: 'respawned' });
   pushSoundCue(world, 'respawn');
   pushEcho(world, 'first_death', 'ECHO: Nanomed reconstitution complete. Dying is... inefficient. Avoid it.');
@@ -403,18 +503,27 @@ function applyTravel(world: SimWorld, mapId: MapIdValue): void {
   pushSoundCue(world, 'travel');
 }
 
-/** Despawn current map entities, switch, place player at the target spawn. */
+/**
+ * Despawn current map entities, switch, and set the player down ON the
+ * destination waystone — travel is teleporter-to-teleporter, so you step out of
+ * the portal you see, not a few tiles off it. (Death respawn overrides this back
+ * to the crash-camp playerSpawn in respawnPlayer; first landing uses playerSpawn
+ * directly in createSimWorld.) The waystone tile is always walkable (cleared by
+ * map-gen, asserted by the connectivity test).
+ */
 export function switchMap(world: SimWorld, mapId: MapIdValue): void {
   despawnMapEntities(world);
   world.groundItems = [];
+  world.hazards = []; // clouds belong to the map you left
+  world.thrownPotions.clear();
   world.bossEid = -1;
   world.mapId = mapId;
   const map = ensureMap(world, mapId);
   const p = world.player;
-  Position.x[p.eid] = map.playerSpawn.x;
-  Position.y[p.eid] = map.playerSpawn.y;
-  PrevPosition.x[p.eid] = map.playerSpawn.x;
-  PrevPosition.y[p.eid] = map.playerSpawn.y;
+  Position.x[p.eid] = map.waystone.x;
+  Position.y[p.eid] = map.waystone.y;
+  PrevPosition.x[p.eid] = map.waystone.x;
+  PrevPosition.y[p.eid] = map.waystone.y;
   pushEvent(world, { kind: 'mapChanged', mapId });
 }
 

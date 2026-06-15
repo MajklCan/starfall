@@ -8,7 +8,7 @@
  */
 
 import { centsToRatio, midiToFreq, mulberry32, scaleNote, triad, walkDegree } from './music-math';
-import { THEMES, THEME_BY_MAP, type ThemeConfig } from './patterns';
+import { BOSS_THEME_BY_MAP, THEMES, THEME_BY_MAP, type ThemeConfig } from './patterns';
 import type { MusicContext } from './index';
 
 const LOOKAHEAD_S = 0.12;
@@ -36,6 +36,7 @@ export class MusicDirector {
   private boss = false;
   private victoryDone = false;
   private stingUntil = 0;
+  private lastMapId = -1; // to tell a boss KILL (same map) from FLEEING the map
 
   private nextStepTime = -1;
   private step = 0;
@@ -64,28 +65,44 @@ export class MusicDirector {
     for (let i = 0; i < len; i++) d[i] = Math.random() * 2 - 1;
   }
 
-  /** Cheap & idempotent: diffs against current target, ramps layer gains. */
+  /** Cheap & idempotent: diffs target, swaps theme at the bar, crossfades mix. */
   setContext(mc: MusicContext): void {
     if (mc.victory && !this.victoryDone) {
       this.victoryDone = true;
       this.playVictorySting();
     }
-    const key = THEME_BY_MAP[mc.mapId] ?? 'base';
+    // A live boss swaps the map theme for its own dramatic boss theme.
+    const key = (mc.boss ? BOSS_THEME_BY_MAP[mc.mapId] : THEME_BY_MAP[mc.mapId]) ?? 'base';
     if (key !== this.targetKey) {
       this.targetKey = key;
       this.pendingKey = key;
-      this.ramp(this.out.gain, 0.12, 0.5); // duck until the bar boundary swap
+      this.ramp(this.out.gain, 0.12, 0.5); // duck until the bar-boundary swap
     }
-    if (mc.combat !== this.combat) {
+    // Boss edges (read BEFORE updating state): a sting when the fight begins, a
+    // brief flourish on a KILL — but not when you flee (that moves mapId).
+    const bossRose = mc.boss && !this.boss;
+    const bossFell = !mc.boss && this.boss;
+    const sameMap = mc.mapId === this.lastMapId;
+    this.lastMapId = mc.mapId;
+    if (mc.combat !== this.combat || mc.boss !== this.boss) {
       this.combat = mc.combat;
-      this.ramp(this.kickGain.gain, this.combat ? 1 : 0, XFADE_S);
-      this.ramp(this.bassGain.gain, this.combat ? 0.9 : 0.6, XFADE_S);
-      this.ramp(this.leadGain.gain, this.combat ? 0.08 : 0.75, XFADE_S);
+      this.boss = mc.boss;
+      this.applyMix();
     }
-    if (mc.boss !== this.boss) {
-      this.boss = mc.boss; // transpose −1 / +10 bpm / double-time perc at generation
-      this.ramp(this.percGain.gain, this.boss ? 0.7 : 0.5, XFADE_S);
-    }
+    if (bossRose) this.playBossIntro();
+    else if (bossFell && sameMap) this.playBossDefeat();
+  }
+
+  /** Crossfade every layer gain from the current combat/boss state. */
+  private applyMix(): void {
+    const c = this.combat;
+    const b = this.boss;
+    this.ramp(this.kickGain.gain, c || b ? 1 : 0, XFADE_S);
+    this.ramp(this.bassGain.gain, c || b ? 0.9 : 0.6, XFADE_S);
+    // Boss keeps its battle melody up front; ambient combat ducks the lead.
+    this.ramp(this.leadGain.gain, b ? 0.72 : c ? 0.1 : 0.75, XFADE_S);
+    this.ramp(this.percGain.gain, b ? 0.85 : c ? 0.62 : 0.5, XFADE_S);
+    this.ramp(this.padGain.gain, b ? 0.34 : 0.5, XFADE_S);
   }
 
   /** Pump the lookahead scheduler. Call every render frame. */
@@ -105,8 +122,7 @@ export class MusicDirector {
   // ── scheduling ─────────────────────────────────────────────────────────────
 
   private stepDur(): number {
-    const bpm = this.theme.bpm + (this.boss ? 10 : 0);
-    return 60 / bpm / 2;
+    return 60 / this.theme.bpm / 2; // boss intensity now lives in the boss theme itself
   }
 
   private advance(): void {
@@ -124,16 +140,16 @@ export class MusicDirector {
   }
 
   private scheduleStep(t: number): void {
-    if (t < this.stingUntil) return; // band holds for the victory sting
-    const transpose = this.boss ? -1 : 0;
-    const root = this.theme.root + transpose;
-    const chordDeg = this.theme.progression[this.bar % 4];
+    if (t < this.stingUntil) return; // band holds for a sting
+    const root = this.theme.root;
+    const prog = this.theme.progression;
+    const chordDeg = prog[this.bar % prog.length]; // 8-bar forms loop less obviously
     const stepDur = this.stepDur();
     const barDur = stepDur * STEPS_PER_BAR;
     this.scheduleBass(t, root, chordDeg, stepDur, barDur);
     if (this.step === 0) this.schedulePad(t, root, chordDeg, barDur);
     this.scheduleLead(t, root, chordDeg, stepDur);
-    this.schedulePerc(t, stepDur);
+    this.schedulePerc(t);
   }
 
   private scheduleBass(t: number, root: number, chordDeg: number, stepDur: number, barDur: number): void {
@@ -186,7 +202,10 @@ export class MusicDirector {
   }
 
   private scheduleLead(t: number, root: number, chordDeg: number, stepDur: number): void {
-    if (this.rng() < this.theme.leadRest) return;
+    // A/A′ phrasing across the 8-bar form: the back half is a touch busier so a
+    // looping theme evolves instead of repeating note-for-note.
+    const rest = this.theme.leadRest * (this.bar % 8 >= 4 ? 0.82 : 1);
+    if (this.rng() < rest) return;
     // Random walk on the scale; snap to a chord tone on strong beats half the time.
     this.leadDegree = walkDegree(this.leadDegree, this.rng());
     if (this.step % 4 === 0 && this.rng() < 0.5) {
@@ -238,10 +257,9 @@ export class MusicDirector {
     osc.stop(t + dur + 0.05);
   }
 
-  private schedulePerc(t: number, stepDur: number): void {
-    // Kick layer (combat crossfade): beats 1 & 3, double-time vs bosses.
+  private schedulePerc(t: number): void {
+    // Kick layer (combat/boss crossfade): beats 1 & 3.
     if (this.step === 0 || this.step === 4) this.kick(t);
-    if (this.boss && (this.step === 2 || this.step === 6)) this.kick(t);
     switch (this.theme.percStyle) {
       case 'tick': // occasional workshop tick on off-beats
         if (this.step % 2 === 1 && this.rng() < 0.3) this.tick(t);
@@ -264,7 +282,6 @@ export class MusicDirector {
         this.hat(t, 0.04);
         break;
     }
-    if (this.boss) this.hat(t + stepDur / 2, 0.05); // double-time feel
   }
 
   private hat(t: number, gain: number): void {
@@ -334,6 +351,51 @@ export class MusicDirector {
     // …then settle into the base theme.
     this.targetKey = 'base';
     this.pendingKey = 'base';
+  }
+
+  /** A dread low-brass swell + a downbeat impact as a boss fight begins. */
+  private playBossIntro(): void {
+    const t = this.ctx.currentTime + 0.02;
+    this.stingUntil = t + 0.55; // a held beat of dread before the battle theme drops
+    for (const base of [55, 82.5]) { // ~A1 + E2, a menacing fifth
+      for (const cents of [-7, 7]) {
+        const osc = this.ctx.createOscillator();
+        osc.type = 'sawtooth';
+        osc.frequency.setValueAtTime(base * centsToRatio(cents) * 0.94, t);
+        osc.frequency.exponentialRampToValueAtTime(base * centsToRatio(cents), t + 0.5);
+        const lp = this.ctx.createBiquadFilter();
+        lp.type = 'lowpass';
+        lp.frequency.setValueAtTime(280, t);
+        lp.frequency.linearRampToValueAtTime(950, t + 0.6);
+        const g = this.envGain(t, 1.3, 0.16, 0.06);
+        osc.connect(lp).connect(g).connect(this.bus);
+        osc.start(t);
+        osc.stop(t + 1.35);
+      }
+    }
+    const hit = this.ctx.createOscillator(); // sharp downbeat thud
+    hit.type = 'sine';
+    hit.frequency.setValueAtTime(180, t);
+    hit.frequency.exponentialRampToValueAtTime(46, t + 0.16);
+    const hg = this.envGain(t, 0.2, 0.5, 0.002);
+    hit.connect(hg).connect(this.bus);
+    hit.start(t);
+    hit.stop(t + 0.24);
+  }
+
+  /** A short, bright rising triad of relief when the boss falls. */
+  private playBossDefeat(): void {
+    const t = this.ctx.currentTime + 0.02;
+    this.stingUntil = t + 0.35;
+    [392, 523.25, 659.25, 784].forEach((f, i) => { // G4 C5 E5 G5
+      const osc = this.ctx.createOscillator();
+      osc.type = 'triangle';
+      osc.frequency.value = f;
+      const g = this.envGain(t + i * 0.08, 0.4, 0.2, 0.004);
+      osc.connect(g).connect(this.bus);
+      osc.start(t + i * 0.08);
+      osc.stop(t + i * 0.08 + 0.45);
+    });
   }
 
   // ── small node helpers ─────────────────────────────────────────────────────

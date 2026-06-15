@@ -146,4 +146,41 @@ export const PALETTE = {
   NAV_LIGHT_GREEN: 0x34d058,
   CABLE_DARK: 0x22262c,
   SOLAR_BLUE: 0x2a4a8c,
+
+  // Mawgrove jungle (deep canopy greens, lianas, toxic spores, mossy ruin)
+  JUNGLE_CANOPY_L: 0x3e7a2e,
+  JUNGLE_CANOPY_M: 0x265a1c,
+  JUNGLE_CANOPY_D: 0x163a12,
+  JUNGLE_FERN_L: 0x6cb83a,
+  JUNGLE_FERN_M: 0x4a9028,
+  JUNGLE_FERN_D: 0x2e6418,
+  JUNGLE_BARK_L: 0x7a6244,
+  JUNGLE_BARK_M: 0x55432c,
+  JUNGLE_BARK_D: 0x36281a,
+  VINE_GREEN: 0x4c7e36,
+  VINE_GREEN_D: 0x2c521f,
+  MOSS_L: 0x6e9a3a,
+  MOSS_M: 0x4a7026,
+  MOSS_D: 0x2f4c18,
+  FUNGAL_CAP: 0x7a8a3e,
+  FUNGAL_CAP_D: 0x4e5a24,
+  FUNGAL_VIOLET: 0x6a4a86,
+  FUNGAL_VIOLET_D: 0x432c58,
+  FUNGAL_GLOW: 0xc8f06a,
+  IDOL_STONE_L: 0x9a948a,
+  IDOL_STONE_M: 0x726c62,
+  IDOL_STONE_D: 0x4a463e,
+
+  // Mawgrove fauna (panther coat, predator eyeshine, mawvine maw, korrgax ape)
+  PANTHER_L: 0x36462e, // top-lit dappled flank (green cast)
+  PANTHER_M: 0x222c1e, // coat mid — near-black with a green cast
+  PANTHER_D: 0x121810, // deepest shadow / rosette spots
+  AMBER_EYE: 0xf2a82c, // predator eyeshine
+  MAW_FLESH: 0x9c424e, // mawvine gullet flesh
+  MAW_FLESH_D: 0x661f2c, // gullet shadow / throat
+  APE_FUR: 0x36363c, // korrgax silverback dark grey
+  APE_FUR_D: 0x202024, // ape shadow
+  APE_SILVER: 0x8e9098, // silver saddle along the back
+  APE_CHEST: 0xc6c2ba, // pale broad chest
+  APE_SKIN: 0x463a38, // dark face / knuckle skin
 } as const;

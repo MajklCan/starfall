@@ -17,9 +17,11 @@ const TREE_DECOR: ReadonlySet<number> = new Set([
   DecorKind.DEAD_TREE,
   DecorKind.CHARRED_TREE,
   DecorKind.PALM,
+  DecorKind.KAPOK_TREE,
 ]);
 import type { Building, Decoration, MapData, ResourceNode, SimWorld } from '@sim/types';
 import { BUILDING_TABLE } from '@sim/defs/building-defs';
+import { WOOD_DECOR } from '@sim/defs/map-defs';
 import { tileToScreen } from './iso';
 import { buildTerrain, terrainLiftAt, type TerrainHandle } from './terrain';
 import { staticOriginY } from './voxel/manifest';
@@ -31,6 +33,10 @@ interface DecorSprite {
   sprite: Phaser.GameObjects.Image;
   openable: boolean;
   openShown: boolean;
+  /** Wood prop the player can chop with Q (tree/snag/stump/log). */
+  fellable: boolean;
+  /** Felled visual (stump / hidden) already applied. */
+  felledShown: boolean;
 }
 
 interface NodeSprite {
@@ -50,8 +56,11 @@ export class MapVisuals {
   private rocketStageShown = -1;
   private waystoneGlow: Phaser.GameObjects.Image | null = null;
   private staticSprites: Phaser.GameObjects.GameObject[] = [];
-  /** Trees that sway in the breeze (rotation about the trunk base). */
-  private swayers: Array<{ sprite: Phaser.GameObjects.Image; amp: number; phase: number }> = [];
+  /** Trees that sway in the breeze (rotation about the trunk base). A felled
+   *  decor swayer (`dec.opened`) is frozen upright. */
+  private swayers: Array<{ sprite: Phaser.GameObjects.Image; amp: number; phase: number; dec?: Decoration }> = [];
+  /** Encoded positions of every CASTLE_WALL tile, for panel-orientation autotiling. */
+  private wallTiles = new Set<number>();
 
   constructor(scene: Phaser.Scene, container: Phaser.GameObjects.Container) {
     this.scene = scene;
@@ -64,6 +73,21 @@ export class MapVisuals {
     this.destroyAll();
     this.terrain = buildTerrain(this.scene, this.container, map);
 
+    // Pre-index wall-line masonry so each panel can choose its run orientation
+    // from neighbours (E–W vs N–S) the way iso autotiling joins wall runs.
+    // Towers / turrets / the gatehouse count as wall continuations, so a curtain
+    // tile butting a corner tower reads as a straight run, not a capped end.
+    this.wallTiles.clear();
+    for (const dec of map.decorations) {
+      if (
+        dec.kind === DecorKind.CASTLE_WALL ||
+        dec.kind === DecorKind.CASTLE_TOWER ||
+        dec.kind === DecorKind.CORNER_TURRET ||
+        dec.kind === DecorKind.GATEHOUSE
+      ) {
+        this.wallTiles.add(dec.y * 4096 + dec.x);
+      }
+    }
     for (const dec of map.decorations) this.addDecor(dec);
     for (const node of map.nodes) this.addNode(node);
 
@@ -77,7 +101,26 @@ export class MapVisuals {
   private addDecor(dec: Decoration): void {
     const openable = dec.kind === DecorKind.CRATE || dec.kind === DecorKind.CHEST;
     const open = openable && dec.opened === true;
-    const key = `vx-decor-${dec.kind}${open ? '-open' : ''}`;
+    let key = `vx-decor-${dec.kind}${open ? '-open' : ''}`;
+    // Curtain walls autotile from their 4 wall-neighbours so the long panels
+    // never overhang past a turn or terminus (the corner-overflow fix):
+    //   straight E–W run  → E–W panel (default)
+    //   straight N–S run  → N–S panel
+    //   corner / T / end / isolated → a square CORNER_TURRET that caps the joint
+    //     (its body is wider than the wall, so the meeting runs tuck under it).
+    if (dec.kind === DecorKind.CASTLE_WALL) {
+      const at = (x: number, y: number): boolean => this.wallTiles.has(y * 4096 + x);
+      const w = at(dec.x - 1, dec.y);
+      const e = at(dec.x + 1, dec.y);
+      const n = at(dec.x, dec.y - 1);
+      const s = at(dec.x, dec.y + 1);
+      const horiz = w || e;
+      const vert = n || s;
+      if (horiz && vert) key = `vx-decor-${DecorKind.CORNER_TURRET}`; // corner / T / cross
+      else if (vert) key = n && s ? `vx-decor-${dec.kind}-ns` : `vx-decor-${DecorKind.CORNER_TURRET}`;
+      else if (horiz) key = w && e ? `vx-decor-${dec.kind}` : `vx-decor-${DecorKind.CORNER_TURRET}`;
+      else key = `vx-decor-${DecorKind.CORNER_TURRET}`; // isolated stub
+    }
     if (!this.scene.textures.exists(key)) return;
     const s = tileToScreen(dec.x, dec.y);
     const sprite = this.scene.add.image(s.x, s.y - terrainLiftAt(dec.x, dec.y), key);
@@ -86,18 +129,48 @@ export class MapVisuals {
     // grounded while towering over Kael.
     if (TREE_DECOR.has(dec.kind)) {
       sprite.setScale(TREE_SCALE);
-      this.registerSwayer(sprite, dec.x, dec.y);
+      this.registerSwayer(sprite, dec.x, dec.y, dec);
     }
     sprite.setDepth(s.y);
     this.container.add(sprite);
-    this.decor.push({ dec, sprite, openable, openShown: open });
+    const ds: DecorSprite = {
+      dec,
+      sprite,
+      openable,
+      openShown: open,
+      fellable: WOOD_DECOR.has(dec.kind),
+      felledShown: false,
+    };
+    this.decor.push(ds);
+    if (ds.fellable && dec.opened === true) this.applyFelled(ds); // restore felled state on load
+  }
+
+  /** Show a chopped wood prop: a tall tree leaves a stump, a small prop clears out. */
+  private applyFelled(d: DecorSprite): void {
+    d.felledShown = true;
+    if (TREE_DECOR.has(d.dec.kind)) {
+      const key = `vx-decor-${DecorKind.STUMP}`;
+      if (this.scene.textures.exists(key)) {
+        d.sprite.setTexture(key);
+        d.sprite.setOrigin(0.5, staticOriginY(key));
+      }
+      d.sprite.setScale(1);
+      d.sprite.rotation = 0;
+    } else {
+      d.sprite.setVisible(false);
+    }
   }
 
   /** Register a tall prop to sway; phase from position so neighbours differ. */
-  private registerSwayer(sprite: Phaser.GameObjects.Image, x: number, y: number): void {
+  private registerSwayer(
+    sprite: Phaser.GameObjects.Image,
+    x: number,
+    y: number,
+    dec?: Decoration
+  ): void {
     const phase = ((x * 12.9898 + y * 78.233) % (Math.PI * 2) + Math.PI * 2) % (Math.PI * 2);
     const amp = 0.028 + ((Math.floor(x * 7 + y * 13)) % 5) * 0.006; // ~1.6°–3.0°
-    this.swayers.push({ sprite, amp, phase });
+    this.swayers.push({ sprite, amp, phase, dec });
   }
 
   private addNode(node: ResourceNode): void {
@@ -194,6 +267,10 @@ export class MapVisuals {
         if (this.scene.textures.exists(key)) d.sprite.setTexture(key);
       }
     }
+    // Felled wood props: chopping swaps a tree for a stump / clears a small prop.
+    for (const d of this.decor) {
+      if (d.fellable && !d.felledShown && d.dec.opened === true) this.applyFelled(d);
+    }
     // BASE: pick up newly placed buildings + rocket stage swap.
     if (world.mapId === MapId.BASE) {
       if (this.buildingSprites.size !== world.buildings.length) {
@@ -232,6 +309,10 @@ export class MapVisuals {
     // Trees sway in the breeze — a tiny rotation about the trunk base (feet
     // origin), out of phase per tree so the canopy ripples rather than ticks.
     for (const s of this.swayers) {
+      if (s.dec?.opened === true) {
+        s.sprite.rotation = 0; // a felled stump doesn't sway
+        continue;
+      }
       s.sprite.rotation = s.amp * Math.sin(timeMs * 0.0016 + s.phase);
     }
   }

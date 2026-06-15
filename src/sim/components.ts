@@ -57,6 +57,12 @@ export const EnemyC = defineComponent({
   /** Wall-steering: perpendicular detour side (±1) while detourTicks > 0. */
   detourSign: Types.i8,
   detourTicks: Types.ui8,
+  /** Boss: extra special timer (summons; 0 for non-summoners). */
+  special3Cd: Types.ui16,
+  /** Boss: which entry of def.patterns special1 fires next (cycles). */
+  patternIdx: Types.ui8,
+  /** Boss: rolling angle (radians) advanced by SPIRAL casts. */
+  patternPhase: Types.f32,
 });
 
 export const BossTag = defineComponent();
@@ -78,6 +84,22 @@ export const ProjectileC = defineComponent({
   crit: Types.ui8,
   /** Ground elevation at spawn — projectiles fly level and stop at a ≥2 rise. */
   elev0: Types.ui8,
+  /** On-hit slow: ticks of slow to apply (0 = none) and the move multiplier. */
+  slowTicks: Types.ui16,
+  slowMul: Types.f32,
+  /** On-hit burn: ticks of DoT (0 = none) and damage-per-second. */
+  burnTicks: Types.ui16,
+  burnDps: Types.f32,
+  /** On-hit curse (enemy shots → player): weaken ticks + outgoing-dmg mult. */
+  curseTicks: Types.ui16,
+  curseMul: Types.f32,
+  /** Splash radius (tiles, 0 = none) + damage dealt to splash targets. */
+  splashR: Types.f32,
+  splashDmg: Types.f32,
+  /** Player projectiles: extra enemies it pierces (0 = stop at first). */
+  pierce: Types.ui8,
+  /** Brief no-hit window after a pierce so it doesn't re-hit the same target. */
+  pierceCd: Types.ui8,
 });
 
 /** Brief red flash after taking damage (render reads, sim decrements). */
@@ -85,10 +107,29 @@ export const HurtFlash = defineComponent({
   ticks: Types.ui8,
 });
 
+/**
+ * Transient debuffs on the player or an enemy (slow + burn). Not serialized
+ * (resets on load, like HurtFlash). Slow is a move-speed multiplier; the
+ * strongest active slow wins. statusSystem (combat.ts) decrements + ticks burn.
+ */
+export const StatusEffect = defineComponent({
+  /** >0 while slowed; counts down. */
+  slowTicks: Types.ui16,
+  /** Move-speed multiplier while slowed (1 = none). */
+  slowMul: Types.f32,
+  /** >0 while burning; counts down. */
+  burnTicks: Types.ui16,
+  /** Burn damage per second. */
+  burnDps: Types.f32,
+  /** Slow diminishing-returns window: re-slows land weakened while >0. */
+  slowDrTicks: Types.ui16,
+});
+
 // ── Shared queries ──────────────────────────────────────────────────────────
 export const enemyQuery = defineQuery([EnemyC, Position, Health]);
 export const projectileQuery = defineQuery([ProjectileC, Position]);
 export const positionQuery = defineQuery([Position, PrevPosition]);
+export const statusQuery = defineQuery([StatusEffect, Position, Health]);
 
 /** Facing helper: angle (tile-space dx/dy) → 8-way dir index (0=E … 7=NE). */
 export function dirFromVector(dx: number, dy: number): number {

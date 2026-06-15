@@ -1,6 +1,6 @@
 /**
- * Title overlay: STARFALL wordmark, premise, Continue / New Game (save-aware),
- * controls card. First click unlocks WebAudio and unpauses the sim.
+ * Title overlay: STARFALL wordmark, Continue / New Game (save-aware), controls
+ * card. First click unlocks WebAudio and unpauses the sim.
  * Owned by the ui agent.
  */
 
@@ -29,19 +29,18 @@ export function saveSummary(m: SaveMeta): string {
 
 export function initTitle(root: HTMLElement): void {
   overlay = el('div', 'sf-fullscreen sf-title');
-  overlay.appendChild(el('div', 'sf-stars-a'));
-  overlay.appendChild(el('div', 'sf-stars-b'));
 
-  const inner = el('div', 'sf-title-inner');
-  inner.appendChild(el('div', 'sf-wordmark', 'STARFALL'));
-  inner.appendChild(
-    el(
-      'div',
-      'sf-title-premise',
-      'Sole survivor of the starship Prométheus, stranded on a medieval world. ' +
-        'Fight, salvage, and rebuild the entire human tech tree — then launch your way home.'
-    )
-  );
+  const inner = el('div', 'sf-title-inner sf-boot');
+
+  // ECHO comes online first — diegetic frame for the whole screen.
+  const status = el('div', 'sf-echo-status');
+  status.appendChild(el('span', 'sf-echo-dot'));
+  status.appendChild(el('span', '', 'ECHO CORE — RECONSTITUTION COMPLETE'));
+  inner.appendChild(status);
+
+  const wordmark = el('div', 'sf-wordmark', 'STARFALL');
+  wordmark.setAttribute('data-text', 'STARFALL');
+  inner.appendChild(wordmark);
 
   // The render layer boots from the save unless ?new=1 is set, so when a save
   // exists the title's CONTINUE just resumes the already-loaded world.
@@ -69,7 +68,13 @@ export function initTitle(root: HTMLElement): void {
   card.appendChild(controlsList());
   inner.appendChild(card);
 
-  inner.appendChild(el('div', 'sf-title-foot', meta ? '· CLICK TO CONTINUE ·' : '· CLICK TO BEGIN ·'));
+  inner.appendChild(el('div', 'sf-title-foot', meta ? 'CLICK TO CONTINUE' : 'CLICK TO BEGIN'));
+
+  // Print the terminal in: each block rises in sequence, like ECHO booting.
+  Array.from(inner.children).forEach((child, i) => {
+    (child as HTMLElement).style.animationDelay = `${0.15 + i * 0.13}s`;
+  });
+
   overlay.appendChild(inner);
   root.appendChild(overlay);
 

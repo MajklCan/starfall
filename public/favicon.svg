@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" shape-rendering="geometricPrecision">
+  <!-- STARFALL — a falling voxel star core (ECHO cyan) on the deep-space panel. -->
+  <rect width="32" height="32" rx="6" fill="#0e1320"/>
+
+  <!-- Fall streak: diminishing voxels trailing up-left behind the core. -->
+  <g fill="#3fe0d0">
+    <rect x="6" y="3" width="3" height="3" opacity="0.30"/>
+    <rect x="9" y="6" width="3.5" height="3.5" opacity="0.50"/>
+    <rect x="11.5" y="9" width="4" height="4" opacity="0.72"/>
+  </g>
+
+  <!-- Isometric voxel cube: bright top face + two shaded side faces. -->
+  <!-- top face (brightest) -->
+  <polygon points="20,7 28,11 20,15 12,11" fill="#7df0ff"/>
+  <!-- left face (mid) -->
+  <polygon points="12,11 20,15 20,24 12,19.5" fill="#3fe0d0"/>
+  <!-- right face (darkest) -->
+  <polygon points="28,11 20,15 20,24 28,19.5" fill="#2a9d92"/>
+  <!-- top-face highlight glint -->
+  <polygon points="20,9 23,10.5 20,12 17,10.5" fill="#eafffb"/>
+</svg>

@@ -168,10 +168,11 @@ function showVictory(world: SimWorld): void {
 
   const statsBox = el('div', 'sf-victory-stats sf-scanlines');
   const bosses = world.bossesKilled.filter(Boolean).length;
+  const bossTotal = MAP_TABLE.filter((m) => m.boss !== undefined).length;
   statsBox.appendChild(statRow('Level', `${world.player.level}`));
   statsBox.appendChild(statRow('Kills', `${world.player.kills}`));
   statsBox.appendChild(statRow('Deaths', `${world.player.deaths}`));
-  statsBox.appendChild(statRow('Bosses defeated', `${bosses} / 4`));
+  statsBox.appendChild(statRow('Bosses defeated', `${bosses} / ${bossTotal}`));
   statsBox.appendChild(statRow('Playtime', fmtTime(world.tick / SIM.TICK_HZ)));
   inner.appendChild(statsBox);
 

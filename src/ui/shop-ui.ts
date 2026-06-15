@@ -5,9 +5,16 @@
  */
 
 import { ITEM_TABLE, RARITY_COLORS, TIER_COLORS, sellValue, shopStock } from '@sim/defs/item-defs';
-import { EraId, ERA_NAMES, ResourceId, SLOT_NAMES, TIER_NAMES } from '@sim/ids';
-import type { ItemDef, SimWorld } from '@sim/types';
-import { ECONOMY, PLAYER } from '../config';
+import { potionCount, shopPotions } from '@sim/defs/potion-defs';
+import {
+  RARITY_NAMES,
+  ResourceId,
+  SlotId,
+  SLOT_NAMES,
+  TIER_NAMES,
+  type SlotIdValue,
+} from '@sim/ids';
+import type { ItemDef, ItemStats, PotionDef, PotionKind, SimWorld } from '@sim/types';
 import { enqueueInput } from '../state';
 import {
   STAT_LABELS,
@@ -16,10 +23,11 @@ import {
   btn,
   el,
   fmtStat,
+  fmtStatDiff,
   itemIcon,
   resourceDot,
 } from './dom';
-import { itemTooltip } from './inventory-ui';
+import { itemTooltip, weaponEffectText } from './inventory-ui';
 import type { PanelDef } from './panels';
 
 function goldLine(world: SimWorld): HTMLElement {
@@ -40,20 +48,58 @@ function shortStats(def: ItemDef): string {
   return parts.join(' · ');
 }
 
-function defTooltip(def: ItemDef): HTMLElement {
+function defTooltip(world: SimWorld, def: ItemDef): HTMLElement {
   const tip = el('div', '');
   const name = el('div', 'sf-tip-name', def.name);
   name.style.color = TIER_COLORS[def.tier];
   tip.appendChild(name);
   tip.appendChild(el('div', 'sf-tip-sub', `${TIER_NAMES[def.tier]} ${SLOT_NAMES[def.slot]}`));
+
+  // Compare the shop item's BASE stats against whatever is equipped in its
+  // slot, just like the inventory tooltip — ▲ green / ▼ red deltas.
+  const equipped = world.player.equipment[def.slot] ?? null;
   for (const key of STAT_ORDER) {
-    const v = def.baseStats[key];
-    if (v === undefined) continue;
+    const own = def.baseStats[key];
+    const other = equipped?.stats[key];
+    if (own === undefined && other === undefined) continue;
+    const v = own ?? 0;
     const row = el('div', 'sf-tip-stat');
-    row.appendChild(el('span', '', STAT_LABELS[key]));
-    row.appendChild(el('span', '', fmtStat(key, v)));
+    row.appendChild(el('span', '', STAT_LABELS[key as keyof ItemStats]));
+    const right = el('span', '', fmtStat(key, v));
+    row.appendChild(right);
+    if (equipped) {
+      const d = v - (other ?? 0);
+      if (Math.abs(d) > 1e-9) {
+        right.appendChild(
+          el(
+            'span',
+            `sf-tip-diff ${d > 0 ? 'up' : 'down'}`,
+            ` ${d > 0 ? '▲' : '▼'}${fmtStatDiff(key, d)}`
+          )
+        );
+      }
+    }
     tip.appendChild(row);
   }
+
+  const fx = weaponEffectText(def);
+  if (fx) {
+    const row = el('div', 'sf-tip-effect', `✦ ${fx}`);
+    row.style.color = '#7fd4ff';
+    row.style.fontWeight = '600';
+    tip.appendChild(row);
+  }
+
+  // What the deltas are measured against.
+  if (equipped) {
+    const eqDef = ITEM_TABLE[equipped.defId];
+    tip.appendChild(
+      el('div', 'sf-tip-sub', `▲▼ vs equipped: ${eqDef?.name ?? '—'} (${RARITY_NAMES[equipped.rarity]})`)
+    );
+  } else {
+    tip.appendChild(el('div', 'sf-tip-sub', `${SLOT_NAMES[def.slot]} slot is empty — pure upgrade`));
+  }
+
   tip.appendChild(el('div', 'sf-tip-desc', def.desc));
   tip.appendChild(
     el('div', 'sf-tip-hint', 'Base stats — every purchase rolls rarity and ±10% jitter')
@@ -62,6 +108,69 @@ function defTooltip(def: ItemDef): HTMLElement {
 }
 
 // ── Blacksmith ──────────────────────────────────────────────────────────────
+
+/** Forge browsing categories (tabs). `slots: null` = everything. */
+type ShopCatId = 'all' | 'weapon' | 'bow' | 'armor' | 'trinket';
+interface ShopCat {
+  id: ShopCatId;
+  label: string;
+  slots: SlotIdValue[] | null;
+}
+const SHOP_CATS: ShopCat[] = [
+  { id: 'all', label: 'All', slots: null },
+  { id: 'weapon', label: 'Weapons', slots: [SlotId.WEAPON] },
+  { id: 'bow', label: 'Bows', slots: [SlotId.BOW] },
+  { id: 'armor', label: 'Armor', slots: [SlotId.HELMET, SlotId.ARMOR, SlotId.BOOTS] },
+  { id: 'trinket', label: 'Trinkets', slots: [SlotId.RING, SlotId.AMULET] },
+];
+/** Persisted across re-renders (and re-opens) so the forge remembers your tab. */
+let activeShopCat: ShopCatId = 'all';
+
+function catMatches(cat: ShopCat, def: ItemDef): boolean {
+  return cat.slots === null || cat.slots.includes(def.slot);
+}
+
+/** A gear card: icon, name + effect badge, tier/slot, key stats, price + BUY. */
+function shopCard(world: SimWorld, def: ItemDef): HTMLElement {
+  const gold = world.bank[ResourceId.GOLD];
+  const affordable = gold >= def.goldCost;
+  const card = el('div', 'sf-shop-card');
+  if (def.weapon) card.classList.add('special');
+  if (!affordable) card.classList.add('cant');
+
+  const top = el('div', 'sf-shop-card-top');
+  top.appendChild(itemIcon(def, TIER_COLORS[def.tier]));
+  const titles = el('div', 'sf-shop-card-titles');
+  const name = el('div', 'sf-shop-card-name', def.name);
+  name.style.color = TIER_COLORS[def.tier];
+  titles.appendChild(name);
+  const tierLine = el('div', 'sf-shop-card-tier');
+  const dot = el('span', 'sf-tier-dot');
+  dot.style.background = TIER_COLORS[def.tier];
+  tierLine.append(dot, el('span', '', `${TIER_NAMES[def.tier]} ${SLOT_NAMES[def.slot]}`));
+  titles.appendChild(tierLine);
+  top.appendChild(titles);
+  card.appendChild(top);
+
+  if (def.weapon?.label) {
+    card.appendChild(el('div', 'sf-shop-card-fx', `✦ ${def.weapon.label}`));
+  }
+  card.appendChild(el('div', 'sf-shop-card-stats', shortStats(def)));
+
+  const foot = el('div', 'sf-shop-card-foot');
+  const price = el('span', 'sf-price');
+  price.appendChild(resourceDot(ResourceId.GOLD));
+  price.appendChild(el('span', '', `${def.goldCost}`));
+  if (!affordable) price.classList.add('lack');
+  const buy = btn('BUY', 'sm gold');
+  buy.disabled = !affordable;
+  buy.addEventListener('click', () => enqueueInput({ kind: 'buyItem', defId: def.id }));
+  foot.append(price, buy);
+  card.appendChild(foot);
+
+  bindTooltip(card, () => defTooltip(world, def));
+  return card;
+}
 
 export const shopPanel: PanelDef = {
   id: 'shop',
@@ -72,6 +181,7 @@ export const shopPanel: PanelDef = {
       world.era,
       Math.floor(world.bank[ResourceId.GOLD]),
       world.player.inventory.filter((i) => i === null).length,
+      activeShopCat,
     ].join('|');
   },
   render(body, world) {
@@ -83,35 +193,34 @@ export const shopPanel: PanelDef = {
       )
     );
     body.appendChild(goldLine(world));
-    const list = el('div', 'sf-shop-list');
+
     const stock = shopStock(world.era)
       .slice()
-      .sort((a, b) => a.tier - b.tier || a.id - b.id);
-    const gold = world.bank[ResourceId.GOLD];
-    for (const def of stock) {
-      const row = el('div', 'sf-shop-row');
-      row.appendChild(itemIcon(def, TIER_COLORS[def.tier]));
-      const mid = el('div', 'sf-shop-mid');
-      const name = el('div', 'sf-shop-name', def.name);
-      name.style.color = TIER_COLORS[def.tier];
-      mid.appendChild(name);
-      mid.appendChild(
-        el('div', 'sf-shop-sub', `${TIER_NAMES[def.tier]} ${SLOT_NAMES[def.slot]} · ${shortStats(def)}`)
-      );
-      row.appendChild(mid);
-      const price = el('span', 'sf-price');
-      price.appendChild(resourceDot(ResourceId.GOLD));
-      price.appendChild(el('span', '', `${def.goldCost}`));
-      if (gold < def.goldCost) price.classList.add('lack');
-      row.appendChild(price);
-      const buy = btn('BUY', 'sm');
-      buy.disabled = gold < def.goldCost;
-      buy.addEventListener('click', () => enqueueInput({ kind: 'buyItem', defId: def.id }));
-      row.appendChild(buy);
-      bindTooltip(mid, () => defTooltip(def));
-      list.appendChild(row);
+      .sort((a, b) => a.tier - b.tier || a.slot - b.slot || a.id - b.id);
+
+    // Category tabs (with live counts). Clicking flips activeShopCat; the
+    // signature change re-renders the body on the next frame.
+    const tabs = el('div', 'sf-shop-tabs');
+    for (const cat of SHOP_CATS) {
+      const n = stock.filter((d) => catMatches(cat, d)).length;
+      const tab = el('button', 'sf-shop-tab' + (cat.id === activeShopCat ? ' active' : ''));
+      tab.appendChild(el('span', '', cat.label));
+      tab.appendChild(el('span', 'sf-tab-count', `${n}`));
+      tab.addEventListener('click', () => {
+        activeShopCat = cat.id;
+      });
+      tabs.appendChild(tab);
     }
-    body.appendChild(list);
+    body.appendChild(tabs);
+
+    const cat = SHOP_CATS.find((c) => c.id === activeShopCat) ?? SHOP_CATS[0];
+    const shown = stock.filter((d) => catMatches(cat, d));
+    const grid = el('div', 'sf-shop-grid');
+    for (const def of shown) grid.appendChild(shopCard(world, def));
+    body.appendChild(grid);
+    if (shown.length === 0) {
+      body.appendChild(el('div', 'sf-shop-note', 'Nothing in this category yet — advance an era to unlock more.'));
+    }
   },
 };
 
@@ -145,7 +254,7 @@ export const marketPanel: PanelDef = {
         if (def) {
           any = true;
           cell.classList.add('filled');
-          cell.appendChild(itemIcon(def, RARITY_COLORS[item.rarity]));
+          cell.appendChild(itemIcon(def, TIER_COLORS[def.tier], RARITY_COLORS[item.rarity]));
           cell.addEventListener('click', () => enqueueInput({ kind: 'sellItem', invIdx: idx }));
           bindTooltip(cell, () => itemTooltip(world, item, { compare: false, hint: 'Click to sell' }));
           slot.append(cell, el('div', 'sf-market-price', `${sellValue(def, item.rarity)}g`));
@@ -163,70 +272,88 @@ export const marketPanel: PanelDef = {
 
 // ── Apothecary ──────────────────────────────────────────────────────────────
 
-function potionCard(
-  world: SimWorld,
-  opts: { greater: boolean; name: string; heal: number; cost: number; owned: number }
-): HTMLElement {
+/** One-line effect summary for a potion card. */
+function potionEffectText(def: PotionDef): string {
+  if (def.kind === 'heal') return `Restores ${def.heal} HP`;
+  if (def.kind === 'buff' && def.buff) {
+    const b = def.buff;
+    const parts: string[] = [];
+    if (b.damageMul) parts.push(`+${Math.round((b.damageMul - 1) * 100)}% damage`);
+    if (b.attackSpeedAdd) parts.push(`+${Math.round(b.attackSpeedAdd * 100)}% atk spd`);
+    if (b.critAdd) parts.push(`+${Math.round(b.critAdd * 100)}% crit`);
+    if (b.moveSpeedAdd) parts.push(`+${b.moveSpeedAdd} move spd`);
+    if (b.armorAdd) parts.push(`+${b.armorAdd} armor`);
+    if (b.hpRegenAdd) parts.push(`+${b.hpRegenAdd}/s regen`);
+    if (b.projectileSpeedAdd) parts.push(`+${b.projectileSpeedAdd} shot spd`);
+    if (b.cleanse) parts.push('cleanse');
+    return `${parts.join(' · ')} · ${b.durationS}s`;
+  }
+  if (def.kind === 'throw' && def.throw) {
+    const t = def.throw;
+    const parts = [`${t.damage} blast`, `r${t.radius}`];
+    if (t.burn) parts.push('ignite');
+    if (t.slow) parts.push('chill');
+    if (t.knockback) parts.push('knockback');
+    if (t.linger) parts.push(`${t.linger.durationS}s cloud`);
+    return parts.join(' · ');
+  }
+  return def.label ?? '';
+}
+
+function potionCard(world: SimWorld, def: PotionDef): HTMLElement {
   const card = el('div', 'sf-potion-card sf-scanlines');
-  card.appendChild(el('div', `sf-potion-flask ${opts.greater ? 'greater' : 'normal'}`));
+  const flask = el('div', 'sf-potion-flask');
+  flask.style.background = def.color; // tint the bottle to the brew
+  card.appendChild(flask);
+
   const mid = el('div', 'sf-potion-mid');
-  mid.appendChild(el('div', 'sf-potion-name', opts.name));
+  const name = el('div', 'sf-potion-name', def.name);
+  name.style.color = def.color;
+  mid.appendChild(name);
   mid.appendChild(
-    el('div', 'sf-potion-sub', `Restores ${opts.heal} HP · shared 1.5s cooldown · owned ×${opts.owned}`)
+    el('div', 'sf-potion-sub', `${potionEffectText(def)} · owned ×${potionCount(world.player, def.id)}`)
   );
   card.appendChild(mid);
+
   const price = el('span', 'sf-price');
   price.appendChild(resourceDot(ResourceId.GOLD));
-  price.appendChild(el('span', '', `${opts.cost}`));
+  price.appendChild(el('span', '', `${def.goldCost}`));
   const gold = world.bank[ResourceId.GOLD];
-  if (gold < opts.cost) price.classList.add('lack');
+  if (gold < def.goldCost) price.classList.add('lack');
   card.appendChild(price);
+
   const buy = btn('BUY', 'sm');
-  const locked = opts.greater && world.era < EraId.ELECTRIC;
-  buy.disabled = gold < opts.cost || locked;
-  buy.addEventListener('click', () => enqueueInput({ kind: 'buyPotion', greater: opts.greater }));
+  buy.disabled = gold < def.goldCost;
+  buy.addEventListener('click', () => enqueueInput({ kind: 'buyPotionId', potionId: def.id }));
   card.appendChild(buy);
-  if (locked) {
-    card.appendChild(
-      el('div', 'sf-lock', `Locked — distillation requires the ${ERA_NAMES[EraId.ELECTRIC]}`)
-    );
-  }
   return card;
 }
+
+const POTION_SECTIONS: Array<{ kind: PotionKind; title: string; hint: string }> = [
+  { kind: 'heal', title: 'Healing Brews', hint: 'Drink with [1] — basic before greater.' },
+  { kind: 'buff', title: 'Tonics & Elixirs', hint: 'Drink from the belt ([2]–[6]); the effect is timed.' },
+  { kind: 'throw', title: 'Thrown Flasks', hint: 'On the belt ([2]–[6]); hurl at the cursor for an area effect.' },
+];
 
 export const apothecaryPanel: PanelDef = {
   id: 'apothecary',
   title: 'Apothecary — Brews & Nanomeds',
   signature(world) {
-    return [
-      Math.floor(world.bank[ResourceId.GOLD]),
-      world.player.potions,
-      world.player.greaterPotions,
-      world.era,
-    ].join('|');
+    const counts = shopPotions(world.era).map((d) => potionCount(world.player, d.id)).join(',');
+    return [Math.floor(world.bank[ResourceId.GOLD]), world.era, counts].join('|');
   },
   render(body, world) {
     body.appendChild(goldLine(world));
+    const stock = shopPotions(world.era);
+    for (const section of POTION_SECTIONS) {
+      const group = stock.filter((d) => d.kind === section.kind);
+      if (group.length === 0) continue;
+      body.appendChild(el('div', 'sf-potion-section', section.title));
+      for (const def of group) body.appendChild(potionCard(world, def));
+      body.appendChild(el('div', 'sf-shop-note', section.hint));
+    }
     body.appendChild(
-      potionCard(world, {
-        greater: false,
-        name: 'Health Potion',
-        heal: PLAYER.POTION_HEAL,
-        cost: ECONOMY.POTION_COST,
-        owned: world.player.potions,
-      })
-    );
-    body.appendChild(
-      potionCard(world, {
-        greater: true,
-        name: 'Greater Potion',
-        heal: PLAYER.GREATER_POTION_HEAL,
-        cost: ECONOMY.GREATER_POTION_COST,
-        owned: world.player.greaterPotions,
-      })
-    );
-    body.appendChild(
-      el('div', 'sf-shop-note', 'Drink with [1] — normal potions are used before greater ones.')
+      el('div', 'sf-shop-note', 'Distill more potions by advancing the eras — the shelves grow with the age.')
     );
   },
 };

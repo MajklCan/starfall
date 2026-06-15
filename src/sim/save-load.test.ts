@@ -75,6 +75,7 @@ function buildMutatedWorld(): SimWorld {
   world.player.xp = 220;
   world.player.potions = 3;
   world.player.greaterPotions = 2;
+  world.player.potionCounts = { 2: 4, 7: 1, 9: 2 }; // Rage, Firebomb, Plague vials
   world.player.kills = 17;
   world.player.deaths = 2;
 
@@ -170,7 +171,7 @@ describe('serializeWorld / deserializeWorld', () => {
     expect(loaded.bank).toEqual(world.bank);
     expect(loaded.nextUid).toBe(999);
     expect(loaded.rng.getState()).toBe(world.rng.getState());
-    expect(loaded.bossesKilled).toEqual([false, true, false, false, false]);
+    expect(loaded.bossesKilled).toEqual([false, true, false, false, false, false, false, false, false]);
     expect(loaded.rocket).toEqual({ stage: 2, launched: false });
     expect(loaded.echoSeen['test_line']).toBe(true);
     expect(loaded.echoSeen).toEqual(world.echoSeen);
@@ -192,6 +193,7 @@ describe('serializeWorld / deserializeWorld', () => {
     expect(p.xp).toBe(220);
     expect(p.potions).toBe(3);
     expect(p.greaterPotions).toBe(2);
+    expect(p.potionCounts).toEqual({ 2: 4, 7: 1, 9: 2 }); // satchel survives
     expect(p.kills).toBe(17);
     expect(p.deaths).toBe(2);
 

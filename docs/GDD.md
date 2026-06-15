@@ -46,7 +46,8 @@ the wreck). Difficulty pressure comes from the wild maps themselves.
 | **WASD** | Move (screen-relative, free 8-direction movement, not tile-locked) |
 | **Q** | Melee slash — arc toward cursor, damage from Weapon slot |
 | **E** | Fire projectile at cursor, damage from Bow slot |
-| **1** | Drink health potion |
+| **1** | Drink best healing brew |
+| **2**–**6** | Utility belt — drink a buff tonic, or hurl a thrown flask at the cursor |
 | **I** / **Tab** | Inventory / character panel |
 | **B** | Build menu (base map only) |
 | **F** | Interact (Waystone = travel panel, Blacksmith/Market/Apothecary = shop, Ship wreck = tech tree, Rocket Assembly = rocket panel) |
@@ -122,7 +123,7 @@ Multiple copies allowed; later eras raise all production rates (×1 / ×1.5 / ×
 |---|---|---|
 | Blacksmith | Medieval | Item shop — stock = items of unlocked tiers (era-gated) |
 | Market | Medieval | Sell inventory items for gold; buy potions in bulk |
-| Apothecary | Medieval | Health potions, greater potions (Electric+) |
+| Apothecary | Medieval | Alchemy: healing brews, timed buff tonics (Rage/Swift/Stoneskin/Panacea/Focus), and thrown area-effect flasks (Firebomb, Cryo, Plague, Thunderclap, Singularity) — stock grows with the era |
 
 ### Tech keystones (the human tech tree — each unlocks the next era, build once)
 
@@ -143,7 +144,7 @@ The wrecked ship (pre-placed, indestructible) is the tech-tree/era status panel 
 ## 7. Items & character (Shakes & Fidget / Metin2 style)
 
 **7 equipment slots:** Weapon (melee), Bow (ranged), Helmet, Armor, Boots, Ring, Amulet.
-**Inventory:** 24 grid slots. **Potions:** stack counter, hotkey 1.
+**Inventory:** 24 grid slots. **Potions:** the satchel is separate from the grid — heals on hotkey 1, and a utility belt of buff tonics + thrown flasks on hotkeys 2–6 (flasks lob at the cursor and burst into area effects, some leaving lingering hazard clouds).
 
 **Tiers** (era-themed, ~each slot has one item per tier): Crude → Iron → Steel → Crystal →
 Obsidian → **Plasma** (Space-era sci-fi gear forged from ship tech). Tier availability in the

@@ -9,6 +9,7 @@ import { EnemyC, Health, Position, enemyQuery } from '@sim/components';
 import type { EnemyKindIdValue, MapIdValue, RarityValue, ResourceIdValue } from '@sim/ids';
 import { ENEMY_TABLE } from '@sim/defs/enemy-defs';
 import { ITEM_TABLE } from '@sim/defs/item-defs';
+import { POTION_TABLE, addPotion, potionCount } from '@sim/defs/potion-defs';
 import { switchMap } from '@sim/world';
 import { spawnEnemy } from '@sim/enemies';
 import { damageEnemy } from '@sim/combat';
@@ -29,6 +30,8 @@ export interface GameDebugApi {
     era: number;
     hp: number;
     maxHp: number;
+    stamina: number;
+    maxStamina: number;
     level: number;
     xp: number;
     gold: number;
@@ -54,6 +57,10 @@ export interface GameDebugApi {
   setHp(n: number): void;
   /** Roll an item (optionally forced rarity) into the inventory. */
   giveItem(defId: number, rarity?: RarityValue): boolean;
+  /** Grant `n` of potion `id` (POTION_TABLE index). Returns the new count. */
+  givePotion(id: number, n?: number): number;
+  /** List the player's current potion satchel (id, name, count). */
+  listPotions(): Array<{ id: number; name: string; kind: string; count: number }>;
   listGroundItems(): Array<{
     uid: number;
     x: number;
@@ -85,6 +92,8 @@ export function installWindowApi(world: SimWorld, extras?: WindowApiExtras): voi
       era: world.era,
       hp: Health.hp[world.player.eid],
       maxHp: Health.max[world.player.eid],
+      stamina: world.player.stamina,
+      maxStamina: world.stats.maxStamina,
       level: world.player.level,
       xp: world.player.xp,
       gold: world.bank[0],
@@ -135,6 +144,13 @@ export function installWindowApi(world: SimWorld, extras?: WindowApiExtras): voi
       const item = rollItem(world, defId, rarity);
       return addToInventory(world, item);
     },
+    givePotion: (id, n = 1) => {
+      addPotion(world.player, id, n);
+      return potionCount(world.player, id);
+    },
+    listPotions: () =>
+      POTION_TABLE.map((d) => ({ id: d.id, name: d.name, kind: d.kind, count: potionCount(world.player, d.id) }))
+        .filter((e) => e.count > 0),
     listGroundItems: () =>
       world.groundItems.map((g) => ({
         uid: g.uid,

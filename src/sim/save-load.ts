@@ -49,6 +49,8 @@ interface SavedPlayer {
   xp: number;
   potions: number;
   greaterPotions: number;
+  /** Optional (added with the alchemy update) — old saves omit it. */
+  potionCounts?: Record<number, number>;
   kills: number;
   deaths: number;
   equipment: (ItemInstance | null)[];
@@ -122,6 +124,7 @@ export function serializeWorld(world: SimWorld): string {
       xp: p.xp,
       potions: p.potions,
       greaterPotions: p.greaterPotions,
+      potionCounts: { ...p.potionCounts },
       kills: p.kills,
       deaths: p.deaths,
       equipment: p.equipment.map(cloneItem),
@@ -248,6 +251,13 @@ export function deserializeWorld(json: string): SimWorld | null {
     p.xp = sp.xp;
     p.potions = sp.potions;
     p.greaterPotions = sp.greaterPotions;
+    // Alchemy potion satchel (buffs + thrown flasks). Old saves omit it.
+    p.potionCounts = {};
+    if (isRecord(sp.potionCounts)) {
+      for (const [k, v] of Object.entries(sp.potionCounts)) {
+        if (isNum(v) && v > 0) p.potionCounts[Number(k)] = Math.floor(v);
+      }
+    }
     p.kills = sp.kills;
     p.deaths = sp.deaths;
     p.equipment = restoreItemArray(sp.equipment, SLOT_COUNT);

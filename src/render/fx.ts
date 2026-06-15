@@ -7,6 +7,7 @@
 
 import Phaser from 'phaser';
 import { ISO } from '../config';
+import type { HazardFlavor, MeleeStyle } from '@sim/types';
 import { tileToScreen } from './iso';
 import { terrainLiftAt, terrainLiftSmooth } from './terrain';
 import { PALETTE as P } from './voxel/palette';
@@ -89,11 +90,23 @@ interface FloatingNumber {
 const NUMBER_LIFE_MS = 600;
 const FX_DEPTH = 5_000_000;
 
+/** Blast/cloud ring tint per flavor (fire/frost/impact + alchemy toxic/void). */
+const FLAVOR_COLOR: Record<HazardFlavor, number> = {
+  fire: 0xff8a3d,
+  frost: 0x9fe8ff,
+  impact: 0xe8dcc0,
+  toxic: 0x9bd84a,
+  void: 0xb07cff,
+};
+/** Min gap between explosion-driven camera shakes (fast cleave weapons spam). */
+const SHAKE_THROTTLE_MS = 320;
+
 export class FxManager {
   private readonly scene: Phaser.Scene;
   private readonly container: Phaser.GameObjects.Container;
   private readonly pool: Phaser.GameObjects.Text[] = [];
   private readonly active: FloatingNumber[] = [];
+  private lastShakeMs = -1e9;
 
   constructor(scene: Phaser.Scene, container: Phaser.GameObjects.Container) {
     this.scene = scene;
@@ -130,31 +143,145 @@ export class FxManager {
     return t;
   }
 
-  /** Brief arc sweep for a player slash (dir in tile space). */
-  slashArc(tx: number, ty: number, dirX: number, dirY: number): void {
+  /**
+   * Attack swing FX, shaped by weapon style and combo step:
+   *  - slash  : a 120° sweep; combo steps alternate the lead side + grow.
+   *  - cleave : a wide, heavy warm-tinted sweep.
+   *  - thrust : a forward lunge streak (long reach).
+   *  - spin   : a full 360° ring whirl.
+   */
+  slashArc(
+    tx: number,
+    ty: number,
+    dirX: number,
+    dirY: number,
+    style: MeleeStyle = 'slash',
+    step = 1
+  ): void {
     const s = tileToScreen(tx, ty);
     const d = tileToScreen(tx + dirX, ty + dirY);
     const angle = Math.atan2(d.y - s.y, d.x - s.x);
     const lifted = fxScreen(tx, ty);
-    const g = this.scene.add.graphics({ x: lifted.x, y: lifted.y - 10 });
-    g.setDepth(s.y + 10);
+    const ox = lifted.x;
+    const oy = lifted.y - 10;
+    const depth = s.y + 10;
+
+    if (style === 'thrust') {
+      this.thrustStreak(ox, oy, angle, depth);
+      return;
+    }
+    if (style === 'spin') {
+      this.spinRing(ox, oy, depth);
+      return;
+    }
+
+    // slash / cleave arc sweep.
+    const wide = style === 'cleave';
+    const half = wide ? 1.65 : 0.9;
+    const radius = (wide ? 46 : 34) * (1 + (step - 1) * 0.12);
+    const bias = step % 2 === 0 ? 0.35 : -0.35; // alternate lead side per combo step
+    const center = angle + bias;
+    const g = this.scene.add.graphics({ x: ox, y: oy });
+    g.setDepth(depth);
     this.container.add(g);
-    g.lineStyle(3, 0xf2f6ff, 0.9);
+    g.lineStyle(wide ? 4 : 3, wide ? 0xfff0d0 : 0xf2f6ff, 0.9);
     g.beginPath();
-    g.arc(0, 0, 34, angle - 0.9, angle + 0.9);
+    g.arc(0, 0, radius, center - half, center + half);
     g.strokePath();
-    g.lineStyle(1, P.ECHO_CYAN, 0.7);
+    g.lineStyle(1.5, P.ECHO_CYAN, 0.7);
     g.beginPath();
-    g.arc(0, 0, 28, angle - 0.7, angle + 0.7);
+    g.arc(0, 0, radius - 6, center - half * 0.78, center + half * 0.78);
     g.strokePath();
-    g.scaleX = 1;
     g.scaleY = 0.55; // squash to iso
     this.scene.tweens.add({
       targets: g,
       alpha: 0,
       scaleX: 1.25,
       scaleY: 0.7,
-      duration: 160,
+      duration: wide ? 220 : 150,
+      onComplete: () => g.destroy(),
+    });
+  }
+
+  /** Forward lunge streak for thrust weapons (long, narrow stab). */
+  private thrustStreak(ox: number, oy: number, angle: number, depth: number): void {
+    const g = this.scene.add.graphics({ x: ox, y: oy });
+    g.setDepth(depth);
+    this.container.add(g);
+    const len = 48;
+    const w = 7;
+    const fx2 = Math.cos(angle);
+    const fy2 = Math.sin(angle) * 0.55; // iso squash
+    const px2 = -Math.sin(angle);
+    const py2 = Math.cos(angle) * 0.55;
+    g.fillStyle(0xf2f6ff, 0.85);
+    g.beginPath();
+    g.moveTo(fx2 * len, fy2 * len); // tip
+    g.lineTo(px2 * w, py2 * w);
+    g.lineTo(-px2 * w, -py2 * w);
+    g.closePath();
+    g.fillPath();
+    g.fillStyle(P.ECHO_CYAN, 0.8);
+    g.fillCircle(fx2 * len, fy2 * len, 3); // gleam at the point
+    this.scene.tweens.add({
+      targets: g,
+      alpha: 0,
+      scaleX: 1.2,
+      scaleY: 1.2,
+      duration: 150,
+      onComplete: () => g.destroy(),
+    });
+  }
+
+  /** Full 360° whirl ring for spin weapons. */
+  private spinRing(ox: number, oy: number, depth: number): void {
+    const g = this.scene.add.graphics({ x: ox, y: oy });
+    g.setDepth(depth);
+    this.container.add(g);
+    g.lineStyle(3, 0xf2f6ff, 0.9);
+    g.strokeEllipse(0, 0, 80, 44);
+    g.lineStyle(1.5, P.ECHO_CYAN, 0.6);
+    g.strokeEllipse(0, 0, 58, 32);
+    this.scene.tweens.add({
+      targets: g,
+      alpha: 0,
+      scaleX: 1.5,
+      scaleY: 1.5,
+      duration: 220,
+      onComplete: () => g.destroy(),
+    });
+  }
+
+  /** Dash dodge: a cyan comet-streak trailing behind the player's burst. */
+  dashStreak(tx: number, ty: number, dirX: number, dirY: number): void {
+    const s = fxScreen(tx, ty);
+    const flat = tileToScreen(tx, ty);
+    const d = tileToScreen(tx + dirX, ty + dirY);
+    const angle = Math.atan2(d.y - flat.y, d.x - flat.x); // iso-projected travel dir
+    const g = this.scene.add.graphics({ x: s.x, y: s.y - 12 });
+    g.setDepth(flat.y + 8);
+    this.container.add(g);
+    const len = 50;
+    const w = 6;
+    const fx2 = Math.cos(angle);
+    const fy2 = Math.sin(angle);
+    const px2 = -Math.sin(angle);
+    const py2 = Math.cos(angle);
+    g.fillStyle(0xbfeaff, 0.7);
+    g.beginPath();
+    g.moveTo(fx2 * 8, fy2 * 8); // tip, slightly ahead
+    g.lineTo(px2 * w - fx2 * len, py2 * w - fy2 * len); // tapered trail behind
+    g.lineTo(-px2 * w - fx2 * len, -py2 * w - fy2 * len);
+    g.closePath();
+    g.fillPath();
+    g.fillStyle(0xffffff, 0.6);
+    g.fillCircle(0, 0, 3);
+    this.scene.tweens.add({
+      targets: g,
+      alpha: 0,
+      scaleX: 1.1,
+      scaleY: 1.1,
+      duration: 200,
       onComplete: () => g.destroy(),
     });
   }
@@ -212,6 +339,58 @@ export class FxManager {
     });
   }
 
+  /** Directional dash tell — a fading streak the enemy will lunge along. */
+  telegraph(tx: number, ty: number, dirX: number, dirY: number, variant: 'lunge' | 'charge' | 'thrust', ticks: number): void {
+    const s = fxScreen(tx, ty);
+    const color = variant === 'thrust' ? 0xffd24a : variant === 'charge' ? 0xff8a3a : 0xffe08a;
+    // Project the tile-space direction into screen space (iso).
+    const sdx = (dirX - dirY) * 18;
+    const sdy = (dirX + dirY) * 9;
+    const g = this.scene.add.graphics({ x: s.x, y: s.y - 10 });
+    g.setDepth(FX_DEPTH);
+    g.lineStyle(3, color, 0.85);
+    g.beginPath();
+    g.moveTo(0, 0);
+    g.lineTo(sdx, sdy);
+    g.strokePath();
+    g.fillStyle(color, 0.9);
+    g.fillCircle(sdx, sdy, 3);
+    this.container.add(g);
+    this.scene.tweens.add({
+      targets: g,
+      alpha: 0,
+      scaleX: 1.6,
+      scaleY: 1.6,
+      duration: Math.max(150, ticks * 50),
+      onComplete: () => g.destroy(),
+    });
+  }
+
+  /** Spark/clang ring when a frontal hit is blocked/deflected. */
+  blockFlash(tx: number, ty: number): void {
+    const s = fxScreen(tx, ty);
+    this.ring(s.x, s.y - 6, 0xffffff, 24, 240);
+  }
+
+  /** Growing green heal-channel rune under a casting support enemy. */
+  channelRune(tx: number, ty: number, progress: number): void {
+    if (progress < 0.04) this.ring(fxScreen(tx, ty).x, fxScreen(tx, ty).y, 0x6cf06a, 30, 320);
+    const s = fxScreen(tx, ty);
+    const dot = this.scene.add.image(s.x + (Math.random() - 0.5) * 14, s.y, FX_GLOW_KEY);
+    dot.setScale(0.18);
+    dot.setTint(0x6cf06a);
+    dot.setBlendMode(Phaser.BlendModes.ADD);
+    dot.setDepth(FX_DEPTH);
+    this.container.add(dot);
+    this.scene.tweens.add({ targets: dot, y: s.y - 16, alpha: 0, duration: 360, onComplete: () => dot.destroy() });
+  }
+
+  /** Sand dust ring when the scarab dives (or erupts). */
+  burrowRing(tx: number, ty: number, surfacing: boolean): void {
+    const s = fxScreen(tx, ty);
+    this.ring(s.x, s.y, surfacing ? 0xe6cf94 : 0xc4ab70, surfacing ? 48 : 34, surfacing ? 420 : 320);
+  }
+
   /** Small dust puff when a resource node breaks. */
   nodePuff(tx: number, ty: number): void {
     const flat = tileToScreen(tx, ty);
@@ -233,6 +412,80 @@ export class FxManager {
         alpha: 0,
         scale: 0.45,
         duration: 380,
+        onComplete: () => dot.destroy(),
+      });
+    }
+  }
+
+  /** Small puff when a status lands: blue=slow, orange=burn, green=heal, purple=curse. */
+  statusPuff(tx: number, ty: number, effect: 'slow' | 'burn' | 'heal' | 'curse'): void {
+    const s = fxScreen(tx, ty);
+    const color =
+      effect === 'slow' ? 0x9fe8ff : effect === 'burn' ? 0xff7a2a : effect === 'heal' ? 0x6cf06a : 0xb060e0;
+    for (let i = 0; i < 4; i++) {
+      const a = Math.random() * Math.PI * 2;
+      const dot = this.scene.add.image(s.x, s.y - 14, FX_GLOW_KEY);
+      dot.setScale(effect === 'slow' ? 0.2 : 0.24);
+      dot.setTint(color);
+      dot.setBlendMode(Phaser.BlendModes.ADD);
+      dot.setDepth(FX_DEPTH);
+      this.container.add(dot);
+      this.scene.tweens.add({
+        targets: dot,
+        x: s.x + Math.cos(a) * 12,
+        y: s.y - 14 + Math.sin(a) * 6 - 10,
+        alpha: 0,
+        duration: 320 + Math.random() * 160,
+        onComplete: () => dot.destroy(),
+      });
+    }
+  }
+
+  /** Splash/blast ring sized to a tile radius, colored by flavor. */
+  explosion(tx: number, ty: number, tileRadius: number, flavor: HazardFlavor): void {
+    const s = fxScreen(tx, ty);
+    const color = FLAVOR_COLOR[flavor] ?? 0xe8dcc0;
+    const px = Math.max(20, tileRadius * (ISO.TILE_W / 2));
+    this.ring(s.x, s.y, color, px, 420);
+    this.ring(s.x, s.y, 0xffffff, px * 0.6, 300);
+    const glow = this.scene.add.image(s.x, s.y - 8, FX_GLOW_KEY);
+    glow.setScale(tileRadius * 1.3);
+    glow.setTint(color);
+    glow.setBlendMode(Phaser.BlendModes.ADD);
+    glow.setDepth(FX_DEPTH);
+    this.container.add(glow);
+    this.scene.tweens.add({
+      targets: glow,
+      alpha: 0,
+      scale: tileRadius * 2,
+      duration: 360,
+      onComplete: () => glow.destroy(),
+    });
+    if (tileRadius >= 1.8) {
+      const now = this.scene.time.now;
+      if (now - this.lastShakeMs >= SHAKE_THROTTLE_MS) {
+        this.lastShakeMs = now;
+        this.scene.cameras.main.shake(160, 0.004);
+      }
+    }
+  }
+
+  /** Arcane flash where a boss summons a helper unit. */
+  summonFlash(tx: number, ty: number): void {
+    const s = fxScreen(tx, ty);
+    this.ring(s.x, s.y, 0xb06bff, 44, 420);
+    for (let i = 0; i < 5; i++) {
+      const dot = this.scene.add.image(s.x + Math.random() * 14 - 7, s.y - 2, FX_GLOW_KEY);
+      dot.setScale(0.16);
+      dot.setTint(0xc488ff);
+      dot.setBlendMode(Phaser.BlendModes.ADD);
+      dot.setDepth(FX_DEPTH);
+      this.container.add(dot);
+      this.scene.tweens.add({
+        targets: dot,
+        y: dot.y - 18 - Math.random() * 10,
+        alpha: 0,
+        duration: 420,
         onComplete: () => dot.destroy(),
       });
     }
